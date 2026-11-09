@@ -45,8 +45,16 @@ function showView(id) {
   window.scrollTo(0, 0);
 }
 
+/* 十个页面收成六个入口：低频页收进二级切换，一级只留"进来就知道要干什么"的那几件 */
+const GROUPS = {
+  people: { key: 'sub', pages: [['accounts', '账号'], ['players', '玩家数据']], def: 'accounts' },
+  system: { key: 'subSys', pages: [['switches', '模块开关'], ['logs', '操作日志'], ['settings', '公告与安全'], ['notice', '后台须知']], def: 'switches' },
+};
+
 export const Admin = {
   tab: 'overview',
+  sub: 'accounts',
+  subSys: 'switches',
   busy: false,
   d: { overview: null, accounts: [], saves: [], codes: [], logs: [], seasons: [], settings: {}, player: null, redeemLogs: [], logModule: '' },
 
@@ -75,7 +83,32 @@ export const Admin = {
       this.markTab();
       this.refresh();
     });
-    document.getElementById('adminStage').addEventListener('click', (e) => this.onClick(e));
+    document.getElementById('adminStage').addEventListener('click', (e) => {
+      const sub = e.target.closest('[data-asub]');
+      if (sub) {
+        const g = GROUPS[this.tab];
+        if (g) this[g.key] = sub.dataset.asub;
+        this.refresh();
+        return;
+      }
+      this.onClick(e);
+    });
+    /* 全局搜索：一个框，落到能查到东西的那一页去 */
+    const box = document.getElementById('admSearch');
+    if (box) {
+      const go = () => {
+        const q = box.value.trim();
+        if (!q) return;
+        this.d.q = q;
+        this.d.pu = q;
+        /* 像账号名的（无空格、字母数字下划线）先去账号页，否则直接翻存档 */
+        if (/^[A-Za-z0-9_.-]{2,20}$/.test(q)) { this.tab = 'people'; this.sub = 'players'; }
+        else { this.tab = 'saves'; }
+        this.markTab();
+        this.refresh();
+      };
+      box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+    }
     // 弹窗内的按钮（留存快照、回滚、移出白名单）同样走同一套分发
     const root = document.getElementById('modalRoot');
     if (root && !root._adminBound) {
@@ -91,7 +124,7 @@ export const Admin = {
   },
 
   async refresh() {
-    const t = this.tab;
+    const t = this.page();
     try {
       if (t === 'overview') this.d.overview = await api.overview();
       else if (t === 'accounts') this.d.accounts = await api.list();
@@ -106,6 +139,20 @@ export const Admin = {
       UI.toast(err.message || '读取失败');
     }
     this.render();
+  },
+
+  /* 当前真正要渲染的那一页（一级页签或组内子页） */
+  page() {
+    const g = GROUPS[this.tab];
+    return g ? (this[g.key] || g.def) : this.tab;
+  },
+
+  subBar() {
+    const g = GROUPS[this.tab];
+    if (!g) return '';
+    const cur = this[g.key] || g.def;
+    return `<div class="adm-sub">${g.pages.map(([k, n]) =>
+      `<button class="adm-chip ${k === cur ? 'is-on' : ''}" data-asub="${k}">${n}</button>`).join('')}</div>`;
   },
 
   render() {
@@ -123,7 +170,8 @@ export const Admin = {
       settings: () => this.settingsHtml(),
       notice: () => this.noticeHtml(),
     };
-    box.innerHTML = (map[this.tab] || map.overview)();
+    const page = this.page();
+    box.innerHTML = this.subBar() + (map[page] || map.overview)();
   },
 
   /* 每页统一页头：一页只说一件事，主操作固定在右上角。
