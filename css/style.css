@@ -917,6 +917,22 @@ textarea:focus { outline: none; border-color: var(--jade); box-shadow: 0 0 0 3px
 .rw-top b { font-size: 14px; color: var(--ink); font-family: var(--f-head); letter-spacing: .04em; }
 .rw-top span { font-size: 11.5px; color: var(--ink-4); }
 .rec-wide .btn { margin-top: 9px; width: 100%; }
+/* 开山人数与按钮并排，不占满整行 */
+.rec-wide .row { align-items: center; gap: 10px; }
+.rec-wide .row .btn { width: auto; margin-top: 0; }
+.rec-num { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.rec-num span { font-size: 11px; color: var(--ink-4); letter-spacing: .06em; }
+.rec-num input {
+  width: 84px; min-width: 0; box-sizing: border-box;
+  font: inherit; font-size: 13px; padding: 6px 9px; border-radius: 7px;
+  border: 1px solid rgba(120, 102, 76, .26);
+  background: rgba(255, 253, 248, .86); color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.rec-num input:focus {
+  outline: none; border-color: rgba(120, 102, 76, .55);
+  box-shadow: 0 0 0 3px rgba(120, 102, 76, .08);
+}
 
 /* ---------- 亲传候册 ---------- */
 .heir-card { border-color: rgba(160, 120, 40, .34); background: rgba(253, 249, 238, .82); }

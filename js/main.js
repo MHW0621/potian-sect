@@ -386,6 +386,24 @@ function startGame(row, revision) {
       if (r.ok) { state.dirty = true; autoSave(); UI.renderPanel(true); UI.syncScene(); }
       return r;
     },
+    /* 传功：亲传自降一境，把修为渡给后辈 */
+    passOn: (fromId, toId) => {
+      const r = game.passOn(fromId, toId);
+      if (r.ok) { state.dirty = true; autoSave(); UI.renderPanel(true); UI.syncScene(); }
+      return r;
+    },
+    /* 镇山：亲传驻守山门 */
+    setGuard: (id, on) => {
+      const r = game.setGuard(id, on);
+      if (r.ok) { state.dirty = true; autoSave(); UI.renderPanel(true); }
+      return r;
+    },
+    /* 阁中无人时，祖师一指派人 */
+    forceQuorum: () => {
+      const r = game.forceQuorum();
+      if (r.ok) { state.dirty = true; autoSave(); UI.renderPanel(true); }
+      return r;
+    },
     /* 施政策略写入服务端，跨端一致 */
     syncPolicy: (p) => cloud.policySet(save.slot, p).catch(() => {}),
   };
@@ -534,7 +552,7 @@ function recruit(opts) {
   const generation = String(o.generation || '').trim().slice(0, 1);
 
   if (kind === 'batch') {
-    const r = g.recruitBatch({ count, surname, generation, formal: true });
+    const r = g.recruitBatch({ count, surname, generation });
     if (!r.ok) return toast(r.msg || '开山失败');
     UI.pushMsg(`祖师亲开山门：收 ${r.total} 人（正式 ${r.formal} · 杂役 ${r.servant}）`, 'good');
     UI.syncScene(); UI.renderPanel(true);

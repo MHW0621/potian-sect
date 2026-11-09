@@ -3,7 +3,7 @@
  */
 import {
   RESOURCES, RES_BY_KEY, FACILITIES, INSTITUTIONS, LAYERS, REGIONS,
-  MISSION_TEMPLATES, TECHNIQUES, ENDINGS, RECRUIT,
+  MISSION_TEMPLATES, TECHNIQUES, ENDINGS, RECRUIT, HEIR, ELDER, DAOHAO_MIN_STEP,
 } from './config.js';
 import { STORY_BY_ID, STORY_NODES } from './story.js';
 import { Scene, BUILDINGS } from './scene.js';
@@ -772,25 +772,25 @@ export const UI = {
     const staffN = g.staff().length;
     const bnCount = g.formal().reduce((n, d) => n + (d.state === 'bottleneck' ? 1 : 0), 0);
 
-    /* 亲传候册：够格未册封的人只在这里出现，不混进日常列表 */
+    /* 亲传候册：够格未册封的人只在这里出现，不混进日常列表。
+       名额不设上限，所以没有"满了"这一说，只有"还没册"。 */
     const ready = g.heirCandidates();
     const heirNow = g.heirCount();
-    const heirMax = g.heirCap();
-    const full = heirNow >= heirMax;
-    const heirCard = ready.length ? `<div class="card heir-card">
+    const heirCard = `<div class="card heir-card">
       <div class="card-head">
         <div class="t"><h3>亲传候册</h3><small>第八步以上 · 双灵根起 · 唯祖师可册</small></div>
-        <span class="pill ${full ? '' : 'gold'}">${full ? '名额已满' : `${heirNow} / ${heirMax} 已在册`}</span>
+        <span class="pill gold">${heirNow} 已在册 · ${ready.length} 人候册</span>
       </div>
-      ${full ? '<p class="hint">祖师亲授精力有限，须再开山一层才有新名额。</p>' : `<div class="heir-list">
-        ${ready.slice(0, 8).map((d) => `<div class="heir-row">
+      ${ready.length ? `<div class="heir-list">
+        ${ready.slice(0, 10).map((d) => `<div class="heir-row">
           <span class="hn">${esc(d.name)}</span>
-          <span class="hi">${esc(g.rootOf(d).name)} · ${esc(g.realmInfo(d).name)} · 功勋 ${Math.round(d.gongxian)}</span>
+          <span class="hi">${esc(g.rootOf(d).name)} · ${esc(g.realmInfo(d).name)} · 综合 ${Math.round(g.heirScore(d))} · 功勋 ${Math.round(d.gongxian)}</span>
           <button class="btn sm gold" data-act="disc:heir" data-arg="${d.id}">册封</button>
         </div>`).join('')}
-      </div>`}
-      ${ready.length > 8 ? `<p class="hint center">候册共 ${ready.length} 人，此处只列天资最高的八位；其余可在下方按步数查看。</p>` : ''}
-    </div>` : '';
+      </div>
+      <p class="hint">名额不设上限：够格就能册，册不册在祖师。天赋只是门票，综合分只定先后。${ready.length > 10 ? `另有 ${ready.length - 10} 人候册，此处只列综合分前十。` : ''}</p>`
+        : '<p class="hint">尚无人够格。亲传要三条：修为已至第八步、灵根在双灵根以上、心魔未失控。第九步不靠晋升而来，只能祖师亲册。</p>'}
+    </div>`;
 
     return `<div class="stack">
       <div class="card recruit-card">
@@ -816,9 +816,12 @@ export const UI = {
           </div>
         </div>
         <div class="rec-wide">
-          <div class="rw-top"><b>亲自开山</b><span>按根骨分流 · 一次可至两百人</span></div>
-          <p class="rec-desc">招一大批，根骨达标者入正式，其余入杂役。粮秣不够只收得起几个人。</p>
-          <button class="btn sm gold" data-act="recruit" data-arg="batch">开山收徒</button>
+          <div class="rw-top"><b>亲自开山</b><span>按资质分流 · 一批一百至两百人</span></div>
+          <p class="rec-desc">招一大批：先验根骨，达标者入正式，其余入杂役。不够一百人凑不成一批。</p>
+          <div class="row" style="flex-wrap:wrap">
+            <label class="rec-num"><span>人数</span><input id="recruitBatchCount" type="number" min="100" max="200" value="120" inputmode="numeric"></label>
+            <button class="btn sm gold" data-act="recruit" data-arg="batch">开山收徒</button>
+          </div>
         </div>
       </div>
 
@@ -953,18 +956,21 @@ export const UI = {
   /* ---------- 机构 ---------- */
   pOrg() {
     const g = this.game; const s = g.save;
+    const q = g.elderQuorum();
     const blocks = INSTITUTIONS.map((inst) => {
-      const seats = s.posts[inst.key];
+      const seats = inst.key === 'dizige' ? g._ensureSeats() : s.posts[inst.key];
       return `
       <div class="card">
-        <div class="card-head"><div class="t"><h3>${inst.name}</h3><small>${inst.key === 'dizige' ? '亲传保留弟子身份' : '任职即脱离弟子身份'}</small></div></div>
+        <div class="card-head"><div class="t"><h3>${inst.name}</h3><small>${inst.key === 'dizige' ? `${seats.length} 席 · 随层数开 · 亲传保留弟子身份` : '任职即脱离弟子身份'}</small></div></div>
         <div class="seat-grid">
           ${seats.map((id, i) => {
         const d = id ? g.byId(id) : null;
+        const tier = d && inst.key === 'dizige' ? g.elderTier(d) : 0;
+        const tierName = tier ? ELDER.tiers[tier - 1].name : '';
         return `<div class="seat ${d ? '' : 'vacant'}">
-              <div class="sl">${inst.seats[i]}</div>
+              <div class="sl">${g.seatLabel(inst.key, i)}</div>
               <div class="sn">${d ? esc(d.name) : '空缺'}</div>
-              ${d ? `<div class="sub">第${d.type === 'staff' ? d.prevStep : d.step}步 · 战力 ${fmt(g.power(d))}</div>
+              ${d ? `<div class="sub">第${d.type === 'staff' ? d.prevStep : d.step}步 · 战力 ${fmt(g.power(d))}${tierName ? ` · ${tierName}` : ''}</div>
               <button class="btn sm ghost" style="margin-top:6px" data-act="seat:vacate" data-arg="${inst.key}:${i}">卸任</button>`
             : `<button class="btn sm" data-act="seat:elect" data-arg="${inst.key}:${i}">竞选</button>
               <button class="btn sm ghost" style="margin-top:4px" data-act="seat:assign" data-arg="${inst.key}:${i}">手动提名</button>`}
@@ -974,13 +980,25 @@ export const UI = {
       </div>`;
     }).join('');
 
+    const heirs = g.formal().filter((d) => d.step === 9);
     return `<div class="stack">
-      <div class="card tight"><p class="hint">第${g.maxStep() || 0}步为当前最高。护法堂与长老会席位需已转职的第六步以上者；弟子阁席位需亲传弟子。空缺由破天阁按策略自行补选，也可在此亲择。</p></div>
+      <div class="card tight"><p class="hint">第${g.maxStep() || 0}步为当前最高。弟子阁席位随山门层数开（今 ${g.seatCount('dizige')} 席），亲传、核心弟子皆可入，不足时内门降格任职；空缺由破天阁按阶梯自行补选，也可在此亲择。</p></div>
+      ${q.ok ? '' : `<div class="card tight"><div class="spread"><div><b>阁中无人主事</b><div class="hint" style="margin:2px 0 0">宗务仍按旧档慢办（周期 ×${ELDER.idleMul}），不至积压。指一人入阁即可复常。</div></div><button class="btn sm primary" data-act="org:quorum">指派一人入阁</button></div></div>`}
       ${blocks}
+      <div class="card">
+        <div class="card-head"><div class="t"><h3>亲传弟子</h3><small>第九步 · 名额不设限，唯祖师可册</small></div><span class="tag">${heirs.length} 人</span></div>
+        <div class="list">
+          ${heirs.map((d) => `<div class="item"><div class="main"><div class="name">${esc(d.name)}${d.daohao ? ` <span class="tag">${esc(d.daohao)}</span>` : ''}</div>
+            <div class="meta"><span>${g.realmInfo(d).name}</span><span>${g.rootOf(d).name}</span><span>战力 ${fmt(g.power(d))}</span><span>综合 ${Math.round(g.heirScore(d))}</span>${d.guard ? '<span>镇山中</span>' : ''}</div></div>
+            <div class="act"><button class="btn sm ghost" data-act="heir:guard" data-arg="${d.id}">${d.guard ? '撤守' : '镇山'}</button>
+            <button class="btn sm ghost" data-act="heir:pass" data-arg="${d.id}">传功</button></div></div>`).join('')
+        || '<div class="empty">尚未册封亲传。第八步、双灵根以上、心魔未失控者，可在弟子册中册封。</div>'}
+        </div>
+      </div>
       <div class="card">
         <div class="card-head"><div class="t"><h3>可转职人员</h3><small>第四步以上正式弟子</small></div></div>
         <div class="list">
-          ${g.formal().filter((d) => d.step >= 4).slice(0, 12).map((d) => `
+          ${g.formal().filter((d) => d.step >= 4 && d.step < 9).slice(0, 12).map((d) => `
             <div class="item"><div class="main"><div class="name">${esc(d.name)}</div>
             <div class="meta"><span>第${d.step}步 ${g.stepInfo(d.step).title}</span><span>战力 ${fmt(g.power(d))}</span><span>贡献 ${Math.round(d.gongxian)}</span></div></div>
             <div class="act"><button class="btn sm ghost" data-act="disc:convert" data-arg="${d.id}">转职</button></div></div>`).join('')
@@ -1331,6 +1349,12 @@ export const UI = {
       case 'msg:filter': this.msgFilter = arg; this.renderPanel(); break;
       case 'msg:read': this.markNewsSeen(); this.syncBadges(this._matters || []); this.renderPanel(); this.toast('消息已全部已读'); break;
       case 'matter:go': {
+        /* 阁中无人主事是一步就能办的事，不必再翻到机构页挑人 */
+        if (arg === 'auto:quorum') {
+          const r = g.forceQuorum();
+          this.toast(r.msg || '已指派');
+          done(); break;
+        }
         const m = (this._matters || []).find((x) => x.ref === arg);
         if (!m) break;
         if (m.level === 3) { this.openTemple(); break; }
@@ -1385,7 +1409,9 @@ export const UI = {
           const v = el ? String(el.value || '').trim() : '';
           return v || dflt;
         };
-        const count = Number(val('recruitCount', '1')) || 1;
+        const count = arg === 'batch'
+          ? (Number(val('recruitBatchCount', '120')) || 120)
+          : (Number(val('recruitCount', '1')) || 1);
         this.helpers.recruit({
           kind: arg,
           count,
@@ -1406,6 +1432,14 @@ export const UI = {
       }
       case 'disc:rename': this.openRename(Number(arg)); break;
       case 'disc:heir': this.openEnshrine(Number(arg)); break;
+      case 'org:quorum': { const r = g.forceQuorum(); this.toast(r.msg); done(); break; }
+      case 'heir:guard': {
+        const d = g.byId(Number(arg));
+        if (!d) break;
+        const r = g.setGuard(d.id, !d.guard);
+        this.toast(r.msg); done(); break;
+      }
+      case 'heir:pass': this.openPassOn(Number(arg)); break;
       case 'disc:back': {
         const d = g.byId(Number(arg));
         if (d) { d.type = 'formal'; d.step = d.prevStep || 4; d.state = 'cultivate'; d.staffInst = null; }
@@ -1650,23 +1684,26 @@ export const UI = {
   openRename(id) {
     const g = this.game; const d = g.byId(id);
     if (!d) return;
-    const suggest = d.name;
+    const canHao = d.step >= DAOHAO_MIN_STEP || d.type === 'staff';
     this.modal({
       title: '祖师赐名',
       sub: `${g.stepTitle(d)} · ${g.rootOf(d).name} · 原名「${d.name}」`,
       body: `<div class="field"><label for="renameInput">新名</label>
-        <input id="renameInput" type="text" maxlength="12" value="${esc(suggest)}" autocomplete="off"></div>
-        <p class="hint">赐名不改变任何数值，只会写进宗门史。${d.renamed ? `此徒已被赐名 ${d.renamed} 次。` : ''}</p>`,
+        <input id="renameInput" type="text" maxlength="12" value="${esc(d.name)}" autocomplete="off"></div>
+        ${canHao ? `<div class="field"><label for="haoInput">道号</label>
+        <div class="row"><input id="haoInput" type="text" maxlength="12" value="${esc(d.daohao || '')}" placeholder="如 玄真子" autocomplete="off">
+        <button class="btn sm ghost" id="haoRoll" type="button">拟一个</button></div></div>` : ''}
+        <p class="hint">赐名是恩典：忠诚 +4、声望 +2，并写进宗门史。${d.renamed ? `此徒已被赐名 ${d.renamed} 次。` : ''}${canHao ? '' : '道号是内门以上的体面，第七步起才赐。'}</p>`,
       actions: [
         {
           label: '定了',
           cls: 'primary',
           onClick: (c) => {
-            const el = document.getElementById('renameInput');
-            const name = el ? el.value : '';
-            const run = this.helpers.renameDisciple || ((i, n) => g.renameDisciple(i, n));
-            const r = run(d.id, name);
-            this.toast(r && r.msg ? r.msg : '已改名');
+            const ni = document.getElementById('renameInput');
+            const hi = document.getElementById('haoInput');
+            const run = this.helpers.renameDisciple || ((i, v) => g.renameDisciple(i, v));
+            const r = run(d.id, { name: ni ? ni.value : '', daohao: hi ? hi.value : '' });
+            this.toast(r && r.msg ? r.msg : '已赐名');
             c();
             this.renderPanel(true);
           },
@@ -1676,6 +1713,9 @@ export const UI = {
       onMount: (root) => {
         const el = root.querySelector('#renameInput');
         if (el) { el.focus(); el.select(); }
+        const rb = root.querySelector('#haoRoll');
+        const hi = root.querySelector('#haoInput');
+        if (rb && hi) rb.addEventListener('click', () => { hi.value = g.rollDaohao(); });
       },
     });
   },
@@ -1714,6 +1754,43 @@ export const UI = {
     });
   },
 
+  /* 传功：亲传自降一境，把修为渡给后辈 */
+  openPassOn(id) {
+    const g = this.game; const a = g.byId(id);
+    if (!a) return;
+    if (a.realm <= 18) return this.toast('亲传修为已至底线，再传便跌出九步');
+    const cands = g.formal()
+      .filter((d) => d.id !== a.id && d.realm < a.realm && d.step < 9)
+      .sort((x, y) => y.realm - x.realm || y.loyalty - x.loyalty)
+      .slice(0, 12);
+    if (!cands.length) return this.toast('无合适后辈可受功');
+    this.modal({
+      title: '亲传传功',
+      sub: `${a.name} 现 ${g.realmInfo(a).name} · 传功后自降一境`,
+      body: `<p class="hint">选一名后辈，受功者进一境。亲传寿元 −8、心魔 +5，声望 +5。</p>
+        <div class="enshrine-pick">
+          ${cands.map((d, i) => `<label class="heir-row"><input type="radio" name="passTo" value="${d.id}" ${i === 0 ? 'checked' : ''}>
+            <span class="hr-n">${esc(d.name)}</span>
+            <span class="hr-m">第${d.step}步 · ${esc(g.realmInfo(d).name)} · 忠诚 ${Math.round(d.loyalty)}</span></label>`).join('')}
+        </div>`,
+      actions: [
+        {
+          label: '传功',
+          cls: 'primary',
+          onClick: (c) => {
+            const el = document.querySelector('input[name="passTo"]:checked');
+            if (!el) return;
+            const run = this.helpers.passOn || ((x, y) => g.passOn(x, y));
+            const r = run(a.id, Number(el.value));
+            this.toast(r && r.msg ? r.msg : '已传功');
+            c(); this.renderPanel(true);
+          },
+        },
+        { label: '再想', cls: 'ghost', onClick: (c) => c() },
+      ],
+    });
+  },
+
   openAssign(inst, idx) {
     const g = this.game;
     const cands = g.save.disciples
@@ -1721,7 +1798,7 @@ export const UI = {
       .filter((d) => !Object.values(g.save.posts).some((arr) => arr.includes(d.id)));
     this.modal({
       title: '手动提名',
-      sub: `${INSTITUTIONS.find((i) => i.key === inst).name} · ${INSTITUTIONS.find((i) => i.key === inst).seats[idx]}`,
+      sub: `${INSTITUTIONS.find((i) => i.key === inst).name} · ${g.seatLabel(inst, idx)}`,
       body: cands.length ? `<div class="list">${cands.map((d) => `
         <div class="item"><div class="main"><div class="name">${esc(d.name)}</div>
         <div class="meta"><span>第${d.type === 'staff' ? d.prevStep : d.step}步</span><span>战力 ${fmt(g.power(d))}</span><span>贡献 ${Math.round(d.gongxian)}</span><span>心魔 ${Math.round(d.demon)}</span></div></div>

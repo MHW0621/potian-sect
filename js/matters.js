@@ -62,13 +62,25 @@ export function deriveMatters(g) {
     if (d.step >= 8 && g.enshrineCheck && g.enshrineCheck(d).ok) ready.push(d);
   }
   if (ready.length) {
-    ready.sort((a, b) => g.rootOf(b).mul - g.rootOf(a).mul || b.gongxian - a.gongxian);
+    ready.sort((a, b) => g.heirScore(b) - g.heirScore(a));
     const lead = ready[0];
     add({
       ref: 'heir:pool', level: 3, kind: 'heir', building: 'temple',
       title: `${ready.length} 人候册亲传`,
-      desc: `首推 ${lead.name}（${g.rootOf(lead).name} · 功勋 ${Math.round(lead.gongxian)}）`,
+      desc: `首推 ${lead.name}（${g.rootOf(lead).name} · 综合 ${Math.round(g.heirScore(lead))}）`,
       act: { type: 'panel', arg: 'disciples' },
+    });
+  }
+
+  /* 阁中无主：自治里唯一需要祖师动一下手的事。
+   * 阁中不会因此停摆（按旧档慢办），所以这条是"请指个人"，不是"救命"。 */
+  const quorum = g.elderQuorum ? g.elderQuorum() : { ok: true };
+  if (!quorum.ok) {
+    add({
+      ref: 'auto:quorum', level: 3, kind: 'quorum', building: 'dorm',
+      title: '阁中无人主事',
+      desc: '弟子阁空无一人，宗务只按旧档慢办。请祖师指一人入阁。',
+      act: { type: 'quorum' },
     });
   }
 
@@ -100,7 +112,7 @@ export function deriveMatters(g) {
   const auto = [];
   const vac = [];
   INSTITUTIONS.forEach((inst) => {
-    (s.posts[inst.key] || []).forEach((id, i) => { if (!id) vac.push(`${inst.name}·${inst.seats[i]}`); });
+    (s.posts[inst.key] || []).forEach((id, i) => { if (!id) vac.push(`${inst.name}·${g.seatLabel(inst.key, i)}`); });
   });
   if (vac.length) {
     auto.push({
@@ -333,7 +345,7 @@ export function memorials(g) {
       && !Object.values(g.save.posts).some((arr) => arr.includes(d.id)));
     list.push({
       ref: `vac:${inst.key}:${i}`, kind: 'seat', seal: '缺',
-      title: `${inst.name}·${inst.seats[i]}虚位`, from: `${inst.name} · 合议`,
+      title: `${inst.name}·${g.seatLabel(inst.key, i)}虚位`, from: `${inst.name} · 合议`,
       cause: `此席空缺已久。合于资格者 ${cands.length} 人${cands.length ? `，以 ${cands[0].name} 总评最高` : ''}。`,
       impact: '席位久空，机构加成不生效，宗务积压。',
       note: '阁议可代推，但祖师亦可另择。',
