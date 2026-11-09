@@ -331,6 +331,23 @@ export const ELDER = {
   idleMul: 3,            // 无阁老时办事周期拉长倍数（变慢，但不停办）
 };
 
+/* ---------- 破天阁自决范围 ----------
+ * 祖师只留五件：亲传册封、开山收徒、政策、重大异动、处决流放。
+ * 其余全部交阁中按策自办，只在待处理里报备一行。
+ * log 是宗门史里的题头，报备从这里归拢，不另存副本。
+ */
+export const AREAS = [
+  { key: 'seat', name: '补缺', log: '破天阁·补缺', desc: '席位空缺时由阁议推举' },
+  { key: 'recruit', name: '招揽', log: '破天阁·招揽', desc: '杂役不足时自行招收' },
+  { key: 'heal', name: '疗养', log: '破天阁·疗养', desc: '伤者康复后归队' },
+  { key: 'assign', name: '分派', log: '破天阁·分派', desc: '闲置弟子按例接任务' },
+  { key: 'build', name: '营建', log: '破天阁·营建', desc: '库房有余时排期营建' },
+  { key: 'turn', name: '转职', log: '破天阁·转职', desc: '晋升无望的老弟子转任执事' },
+  { key: 'punish', name: '刑赏', log: '破天阁·刑赏', desc: '门规小过由阁中处置' },
+  { key: 'prod', name: '排产', log: '破天阁·排产', desc: '灵田与工坊按例开工' },
+];
+export const AREA_BY_KEY = Object.fromEntries(AREAS.map((a) => [a.key, a]));
+
 /* ---------- 道号 ---------- */
 export const DAOHAO_HEAD = ['玄', '清', '虚', '云', '无', '太', '守', '明', '静', '长'];
 export const DAOHAO_BODY = ['真', '微', '一', '元', '素', '和', '寂', '照', '朴', '冲'];

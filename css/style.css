@@ -970,6 +970,16 @@ textarea:focus { outline: none; border-color: var(--jade); box-shadow: 0 0 0 3px
   padding: 14px 0 4px;
 }
 .pager span { font-size: 11.5px; color: var(--ink-4); font-variant-numeric: tabular-nums; }
+/* 滚动追加：不翻页，只提醒还能往下看 */
+.more-bar {
+  display: flex; align-items: center; justify-content: center; gap: 12px;
+  padding: 12px 0 6px;
+}
+.more-bar span { font-size: 11.5px; color: var(--ink-4); font-variant-numeric: tabular-nums; }
+/* 按下即反馈：先变一下，再等结算 */
+.btn.is-busy { opacity: .62; transform: scale(.985); }
+.btn.is-busy:disabled { opacity: .62; }
+[data-act].is-busy { transition: none; }
 .matter.is-auto { opacity: .74; border-left-color: rgba(120, 102, 76, .3); }
 .matter.is-auto .m-title { font-weight: 500; }
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }

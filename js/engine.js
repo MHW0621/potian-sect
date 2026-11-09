@@ -5,7 +5,7 @@ import {
   VERSION, REALMS, REALM_MAX, SERVANT_REALM_CAP, STEPS, SPIRIT_ROOTS, PHYSIQUES,
   TECHNIQUES, TECH_BY_KEY, RESOURCES, RES_BY_KEY, FACILITIES, INSTITUTIONS, LAYERS,
   REGIONS, MISSION_TEMPLATES, RANDOM_EVENTS, ENDINGS, FACTIONS, SURNAMES, GIVEN_1, GIVEN_2,
-  NAMED_BACKGROUNDS, OFFLINE_CAP_DAYS, RECRUIT, HEIR, ELDER,
+  NAMED_BACKGROUNDS, OFFLINE_CAP_DAYS, RECRUIT, HEIR, ELDER, AREAS, AREA_BY_KEY,
   DAOHAO_HEAD, DAOHAO_BODY, DAOHAO_TAIL, DAOHAO_MIN_STEP,
 } from './config.js';
 import { STORY_NODES, STORY_BY_ID } from './story.js';
@@ -148,7 +148,7 @@ export class Game {
       /* V1.4：破天阁施政策略（宽纵 / 均衡 / 严苛）与自决范围 */
       policy: {
         stance: 'balanced',
-        areas: { seat: true, recruit: true, heal: true, prod: true },
+        areas: Object.fromEntries(AREAS.map((a) => [a.key, true])),
         recruit: { minRoot: 'fan' },
         laws: { morning: true, curfew: false, bounty: false },
       },
@@ -298,7 +298,7 @@ export class Game {
     const p = this.policy();
     this.save.policy = {
       stance: patch.stance || p.stance || 'balanced',
-      areas: Object.assign({ seat: true, recruit: true, heal: true, prod: true }, p.areas, patch.areas || {}),
+      areas: Object.assign(Object.fromEntries(AREAS.map((a) => [a.key, true])), p.areas, patch.areas || {}),
       recruit: Object.assign({ minRoot: 'fan' }, p.recruit, patch.recruit || {}),
       laws: Object.assign({ morning: true, curfew: false, bounty: false }, p.laws, patch.laws || {}),
     };
@@ -671,7 +671,7 @@ export class Game {
         if (best && Math.random() < wantRate) {
           const r = this.assignSeat(v.inst, v.i, best.id);
           if (r.ok) {
-            this.chronicle('auto', '破天阁·补缺', `${v.name}·${v.seat}`,
+            this.chronicle('auto', AREA_BY_KEY.seat.log, `${v.name}·${v.seat}`,
               `依${sm.name}之政，阁议推 ${best.name} 补此席（总评 ${Math.round(bestScore)}），未经祖师过目。`);
           }
         }
@@ -683,7 +683,7 @@ export class Game {
       const want = this.stance() === 'lenient' ? 6 : this.stance() === 'strict' ? 2 : 4;
       if (this.servants().length < want && s.res.liangshi > 240) {
         const d = this.addDisciple('servant');
-        if (d) this.chronicle('auto', '破天阁·招揽', '杂役', `${d.name} 由阁中自行招入，月给口粮，未惊动祖师。`);
+        if (d) this.chronicle('auto', AREA_BY_KEY.recruit.log, '杂役', `${d.name} 由阁中自行招入，月给口粮，未惊动祖师。`);
       }
     }
 
@@ -692,10 +692,104 @@ export class Game {
       const healed = s.disciples.filter((d) => d.state === 'injured' && d.injDays <= 0);
       for (const d of healed) d.state = 'cultivate';
       if (healed.length) {
-        this.chronicle('auto', '破天阁·疗养', `${healed.length} 人`,
+        this.chronicle('auto', AREA_BY_KEY.heal.log, `${healed.length} 人`,
           `${healed.map((d) => d.name).join('、')} 伤愈归队，已复入日常课业。`);
       }
     }
+
+    /* 四、分派：阁中按例派人做任务，不必祖师点名。
+       挑的是战力最低的那几个闲人 —— 好苗子留着修炼，跑腿的活轮不到他们。 */
+    if (areas.assign !== false && this.modOpen('tasks') && s.day % 90 === 0) {
+      if (s.missions.length < 3) {
+        const pool = this._idleFormal();
+        const tpl = this.missionsAvailable().slice().reverse().find((t) => t.need <= pool.length);
+        if (tpl) {
+          /* 战力低的先去：按 power 取前 need 个 */
+          const pickIds = pool.slice(0, tpl.need).map((d) => d.id);
+          const r = this.startMission(tpl.key, pickIds);
+          if (r.ok) {
+            this.chronicle('auto', AREA_BY_KEY.assign.log, tpl.name,
+              `阁中按例派出 ${pickIds.length} 人接【${tpl.name}】，${tpl.days} 日后归来。`);
+          }
+        }
+      }
+    }
+
+    /* 五、营建：库房有余才动土，且一次只起一处，免得把家底掏空 */
+    if (areas.build !== false && s.day % 180 === 0 && this.stance() !== 'lenient') {
+      let best = null, bestLv = 99;
+      for (const f of FACILITIES) {
+        const lv = s.fac[f.key] || 0;
+        if (lv >= f.maxLv) continue;
+        const cost = this.buildCost(f.key);
+        const afford = Object.entries(cost).every(([k, v]) => (s.res[k] || 0) >= v * 2.4);
+        if (afford && lv < bestLv) { bestLv = lv; best = f; }
+      }
+      if (best) {
+        const r = this.build(best.key);
+        if (r.ok) {
+          this.chronicle('auto', AREA_BY_KEY.build.log, best.name,
+            `库房有余，阁中排期营建，${best.name} 升至 ${s.fac[best.key]} 级。`);
+        }
+      }
+    }
+
+    /* 六、转职：晋升无望的老弟子转任执事，腾出修炼位，也给机构添人手 */
+    if (areas.turn !== false && s.day % 300 === 0 && this.staff().length < 6) {
+      let old = null;
+      for (const d of this.formal()) {
+        if (d.step < 4 || d.step >= 7) continue;
+        if (d.age < 45 || d.gongxian < 30) continue;
+        if (!old || d.gongxian > old.gongxian) old = d;
+      }
+      if (old) {
+        const r = this.convert(old.id, 'hufatang');
+        if (r.ok) {
+          this.chronicle('auto', AREA_BY_KEY.turn.log, old.name,
+            `${old.name} 年过四十五、久不进阶，阁中商定转任执事，不再占修炼位。`);
+        }
+      }
+    }
+
+    /* 七、刑赏：门规小过由阁中处置，不用事事请裁。
+       手段只到"闭门思过"一级，逐出与处决仍归祖师。 */
+    if (areas.punish !== false && s.day % 120 === 0) {
+      let worst = null;
+      for (const d of this._groups().formal) {
+        if (d.demon < 70) continue;
+        if (!worst || d.demon > worst.demon) worst = d;
+      }
+      if (worst) {
+        worst.demon = clamp(worst.demon - 12, 0, 100);
+        worst.loyalty = clamp(worst.loyalty - 3, 0, 100);
+        this.chronicle('auto', AREA_BY_KEY.punish.log, worst.name,
+          `${worst.name} 心魔深重，阁中罚其闭门思过，心魔已降，然心中不服。`);
+      }
+    }
+  }
+
+  /* 闲置的正式弟子：战力升序，供阁中按例分派 */
+  _idleFormal() {
+    const out = [];
+    for (const d of this._groups().formal) {
+      if (d.state === 'cultivate' && d.step < 9) out.push(d);
+    }
+    out.sort((a, b) => this.power(a) - this.power(b));
+    return out;
+  }
+
+  /* 祖师追责：阁中办错了，把这一类政务收回亲裁，阁中声望受损。
+   * 撤销的是"以后再这么办"的权力，不是把已经办的事倒回去 —— 事已至此，改不了。 */
+  reviewAuto(key) {
+    const a = AREA_BY_KEY[key];
+    if (!a) return { ok: false, msg: '无此类政务' };
+    if (this.policy().areas[key] === false) return { ok: false, msg: `${a.name}已归祖师亲裁` };
+    this.setPolicy({ areas: { [key]: false } });
+    this.addRenown(-6);
+    this.chronicle('review', '祖师追责', a.name,
+      `祖师以阁中${a.name}处置失当，收回此权，仍归亲裁。阁中声望受损。`);
+    this.msg(`已收回${a.name}之权，改由祖师亲裁。`, 'story');
+    return { ok: true, msg: `${a.name}已收回亲裁` };
   }
 
   _checkStage() {
@@ -1610,7 +1704,7 @@ export function migrate(raw) {
   /* V1.4 增量：旧档不迁移字段，读取时按缺省值补齐 */
   save.policy = save.policy || {};
   save.policy.stance = ['lenient', 'balanced', 'strict'].includes(save.policy.stance) ? save.policy.stance : 'balanced';
-  save.policy.areas = Object.assign({ seat: true, recruit: true, heal: true, prod: true }, save.policy.areas || {});
+  save.policy.areas = Object.assign(Object.fromEntries(AREAS.map((a) => [a.key, true])), save.policy.areas || {});
   save.policy.recruit = Object.assign({ minRoot: 'fan' }, save.policy.recruit || {});
   save.policy.laws = Object.assign({ morning: true, curfew: false, bounty: false }, save.policy.laws || {});
   save.matterState = Object.assign({ snooze: {}, seen: {}, seenDay: 0 }, save.matterState || {});

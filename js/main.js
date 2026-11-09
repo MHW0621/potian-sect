@@ -404,6 +404,12 @@ function startGame(row, revision) {
       if (r.ok) { state.dirty = true; autoSave(); UI.renderPanel(true); }
       return r;
     },
+    /* 追责：把某一类政务收回祖师亲裁 */
+    reviewAuto: (key) => {
+      const r = game.reviewAuto(key);
+      if (r.ok) { state.dirty = true; autoSave(); UI.renderPanel(true); UI.syncScene(); }
+      return r;
+    },
     /* 施政策略写入服务端，跨端一致 */
     syncPolicy: (p) => cloud.policySet(save.slot, p).catch(() => {}),
   };
@@ -433,6 +439,9 @@ function startGame(row, revision) {
 }
 
 let loopTick = 0;
+let panelSig = '';
+let panelAt = 0;
+
 function loop() {
   const g = state.game;
   if (!g || g.save.ended) return;
@@ -442,9 +451,17 @@ function loop() {
   state.dirty = true;
   loopTick++;
   UI.renderTop();
-  /* 抽屉内容 4 秒刷一次就够：数字变化肉眼看不出来，
-     每秒重建 DOM 才是卡顿与点击丢失的来源。 */
-  if (loopTick % 16 === 0 && UI.isLive()) UI.renderPanel();
+  /* 事件驱动：数据变了才刷；另加 8 秒兜底，防止有字段漏进指纹 */
+  if (UI.isLive()) {
+    const sig = UI.panelSignature();
+    const now = Date.now();
+    /* 数据变了才刷，但最快 1.2 秒一次：免得忙时把 DOM 刷成跑马灯 */
+    if ((sig !== panelSig && now - panelAt > 1200) || now - panelAt > 8000) {
+      panelSig = sig;
+      panelAt = now;
+      UI.renderPanel();
+    }
+  }
   /* 场景：状态字段变更后两秒内重绘（弟子位置、建筑光晕随状态走） */
   if (loopTick % 8 === 0) UI.syncScene();
   /* 状态变化才让顶栏红点跟上，避免每帧重排 DOM */

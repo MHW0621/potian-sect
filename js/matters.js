@@ -2,7 +2,9 @@
  * 事项不落冗余副本：全部由存档状态推导，因此多端看到的待办天然一致。
  * 只有「已读 / 暂缓」这类个人处置状态存在 matterState 里。
  */
-import { INSTITUTIONS, RES_BY_KEY, REGIONS, LAYERS } from './config.js';
+import { INSTITUTIONS, RES_BY_KEY, REGIONS, LAYERS, AREAS, AREA_BY_KEY } from './config.js';
+
+const AREA_BY_LOG = Object.fromEntries(AREAS.map((a) => [a.log, a]));
 import { STORY_BY_ID } from './story.js';
 
 export const LEVEL = {
@@ -140,6 +142,30 @@ export function deriveMatters(g) {
       act: { type: 'panel', arg: 'disciples' },
     });
   }
+  /* 阁中自办的其余几类：从宗门史里归拢近 180 日，按事类各出一条。
+     一条百件也只占一行 —— 报备的条数同样不能随弟子数增长。 */
+  const log = (s.story && s.story.log) || [];
+  const since = s.day - 180;
+  const bucket = {};
+  for (const e of log) {
+    if (e.kind !== 'auto' || e.day < since) continue;
+    const a = AREA_BY_LOG[e.title];
+    /* 补缺与疗养已按当前状态出过一条，不必再从史里数一遍 */
+    if (!a || a.key === 'seat' || a.key === 'heal') continue;
+    const b = bucket[a.key] || (bucket[a.key] = { a, n: 0, last: null });
+    b.n++;
+    if (!b.last) b.last = e;
+  }
+  for (const k of Object.keys(bucket)) {
+    const b = bucket[k];
+    auto.push({
+      ref: `auto:${k}`, level: 1, auto: true, kind: 'auto', area: k, building: 'pavilion',
+      title: `${b.a.name} · ${b.n} 件`,
+      desc: `最近：${b.last.label} — ${b.last.result}`,
+      act: { type: 'panel', arg: 'autonomy' },
+    });
+  }
+
   out.push(...auto);
 
   out.sort((a, b) => (b.auto ? 0 : 1) - (a.auto ? 0 : 1) || b.level - a.level);

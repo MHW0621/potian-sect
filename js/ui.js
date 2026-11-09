@@ -3,7 +3,7 @@
  */
 import {
   RESOURCES, RES_BY_KEY, FACILITIES, INSTITUTIONS, LAYERS, REGIONS,
-  MISSION_TEMPLATES, TECHNIQUES, ENDINGS, RECRUIT, HEIR, ELDER, DAOHAO_MIN_STEP,
+  MISSION_TEMPLATES, TECHNIQUES, ENDINGS, RECRUIT, HEIR, ELDER, DAOHAO_MIN_STEP, AREAS, AREA_BY_KEY,
 } from './config.js';
 import { STORY_BY_ID, STORY_NODES } from './story.js';
 import { Scene, BUILDINGS } from './scene.js';
@@ -55,7 +55,9 @@ export const UI = {
   msgs: [],
   mods: {},
   scene: null,
-  discFilter: { type: 'all', sort: 'power', q: '', page: 0 },
+  discFilter: { type: 'all', sort: 'power', q: '', show: 30 },
+  /* 报备默认只露最近五件，其余折叠 */
+  autoFold: false,
   msgFilter: 'all',
   templeTab: 'memo',
   gfx: gfxPref(),
@@ -100,15 +102,26 @@ export const UI = {
       const el = e.target;
       if (!el || el.id !== 'discSearch') return;
       this.discFilter.q = el.value;
-      this.discFilter.page = 0;
+      this.discFilter.show = 30;
       this._interactUntil = Date.now() + 800;
       /* 只换列表区，不碰输入框，否则光标会跳 */
       this.renderDiscList();
     });
-    /* 交互窗口：按下后 1.5 秒内不做自动重排 */
-    const hold = () => { this._interactUntil = Date.now() + 1500; };
-    document.getElementById('panelBody').addEventListener('pointerdown', hold, true);
-    document.getElementById('panelBody').addEventListener('keydown', hold, true);
+    /* 交互窗口：按下后 1.5 秒内不做自动重排。
+       同时给按下态反馈 —— 点了没动静最伤手感，先给个回应再等结算。 */
+    const hold = (e) => {
+      this._interactUntil = Date.now() + 1500;
+      const btn = e && e.target && e.target.closest ? e.target.closest('[data-act]') : null;
+      if (btn) {
+        btn.classList.add('is-busy');
+        setTimeout(() => btn.classList.remove('is-busy'), 220);
+      }
+    };
+    const pbody = document.getElementById('panelBody');
+    pbody.addEventListener('pointerdown', hold, true);
+    pbody.addEventListener('keydown', hold, true);
+    /* 触底追加：弟子过百也不必翻页 */
+    pbody.addEventListener('scroll', () => this.onPanelScroll(), { passive: true });
     document.getElementById('templeStage').addEventListener('pointerdown', hold, true);
     document.getElementById('templeStage').addEventListener('click', (e) => this.onClick(e));
     document.addEventListener('keydown', (e) => {
@@ -373,6 +386,27 @@ export const UI = {
     if (top) body.scrollTop = top;
   },
 
+  /* 当前面板内容的"同一性"指纹：只有它变了才值得重排。
+   * 把指纹放在界面层，主循环与测试才能共用同一套判断。 */
+  panelSignature() {
+    const g = this.game;
+    if (!g) return '';
+    const s = g.save;
+    const mr = this._matters || [];
+    let refs = '';
+    for (const m of mr) refs += m.ref + (m.auto ? '' : '*') + ',';
+    return [
+      this.panel,
+      Math.floor((s.day || 0) / 20),
+      s.disciples.length,
+      /* 资源只在对账页进指纹：别处不显示，逐点跳动的数字只会白刷 DOM */
+      this.panel === 'workshop' ? Math.round((s.res.lingshi || 0) / 50) + '.' + Math.round((s.res.liangshi || 0) / 50) : '',
+      (s.posts.dizige || []).join('.'),
+      (s.missions || []).length,
+      refs,
+    ].join('|');
+  },
+
   isLive() {
     return ['disciples', 'workshop', 'world', 'tasks', 'pending', 'messages', 'autonomy'].includes(this.panel);
   },
@@ -509,8 +543,8 @@ export const UI = {
         </div>`).join('')}
 
       ${auto.length ? `<div class="stack" style="gap:8px">
-        <div class="spread" style="padding:0 2px"><span class="sub">阁中已办 · 报备</span><span class="sub">${auto.length}</span></div>
-        ${auto.map((m) => `
+        <div class="spread" style="padding:0 2px"><span class="sub">阁中已办 · 报备</span><span class="sub">${auto.length} 件</span></div>
+        ${auto.slice(0, this.autoFold ? auto.length : 5).map((m) => `
           <div class="matter lv1 is-auto">
             <div class="m-main">
               <div class="m-title">${esc(m.title)}</div>
@@ -519,8 +553,10 @@ export const UI = {
             <span class="m-lv">报备</span>
             <div class="m-act">
               <button class="btn sm ghost" data-act="matter:go" data-arg="${esc(m.ref)}">查看</button>
+              ${m.area ? `<button class="btn sm ghost" data-act="auto:review" data-arg="${esc(m.area)}">追责</button>` : ''}
             </div>
           </div>`).join('')}
+        ${auto.length > 5 ? `<button class="btn sm ghost block" data-act="auto:fold">${this.autoFold ? '收起，只看最近五件' : `展开其余 ${auto.length - 5} 件`}</button>` : ''}
       </div>` : ''}
       <p class="hint center">暂缓的事项四十五日内不再提示。</p>
     </div>`;
@@ -588,12 +624,12 @@ export const UI = {
 
       <div class="card">
         <div class="card-head"><div class="t"><h3>自决范围</h3><small>关闭后此类事务回到待处理</small></div></div>
-        ${[['seat', '补缺', '席位空缺时由阁议推举'], ['recruit', '招揽', '杂役不足时自行招收'], ['heal', '疗养', '伤者康复后归队'], ['prod', '排产', '灵田与工坊按例开工']]
-        .map(([k, n, d]) => `
+        ${AREAS.map((a) => `
           <div class="toggle-row">
-            <div><div class="l-name">${n}</div><div class="l-desc">${d}</div></div>
-            <button class="switch ${areas[k] !== false ? 'on' : ''}" data-act="pol:area" data-arg="${k}" aria-label="${n}"></button>
+            <div><div class="l-name">${a.name}</div><div class="l-desc">${a.desc}</div></div>
+            <button class="switch ${areas[a.key] !== false ? 'on' : ''}" data-act="pol:area" data-arg="${a.key}" aria-label="${a.name}"></button>
           </div>`).join('')}
+        <p class="hint">关掉哪一类，那一类就回到待处理，由祖师逐件过目。</p>
       </div>
 
       <div class="card">
@@ -843,12 +879,14 @@ export const UI = {
     </div>`;
   },
 
-  /* 列表与分页单独成块：搜索、翻页只换这一块，不重建整个抽屉 */
+  /* 列表单独成块：搜索、加载更多只换这一块，不重建整个抽屉。
+   * 一千人不可能一次画完；也不用等高卡片硬套虚拟滚动 ——
+   * 弟子卡的按钮会换行，行高不一致，虚拟滚动必然错位。
+   * 这里用滚动追加：首屏三十张，滚到底再追加三十张，只 append，不重排。 */
   discListHtml() {
     const g = this.game;
-    const s = g.save;
+    const STEP = 30;
     const f = this.discFilter;
-    const PAGE = 24;
     const sorters = {
       power: (a, b) => g.power(b) - g.power(a),
       step: (a, b) => (b.step || 0) - (a.step || 0) || (b.star || 0) - (a.star || 0),
@@ -858,7 +896,7 @@ export const UI = {
     };
     const cmp = sorters[f.sort] || sorters.power;
     const q = (f.q || '').trim();
-    /* 先筛再排：一千人时也只排一次、只画一页。
+    /* 先筛再排：一千人时也只排一次、只画一屏。
        slice() 必须有 —— g.formal() 给的是缓存数组，原地 sort 会把它打乱。 */
     const shape = (list) => (q ? list.filter((d) => d.name.includes(q)) : list.slice()).sort(cmp);
 
@@ -879,25 +917,44 @@ export const UI = {
     else if (f.type === 'staff') flat(shape(g.staff()));
     else flat(shape(g.formal().filter((d) => d.state === 'bottleneck')));
 
-    const pages = Math.max(1, Math.ceil(rows.length / PAGE));
-    const page = Math.min(Math.max(0, f.page || 0), pages - 1);
-    if (page !== f.page) f.page = page;
-    const slice = rows.slice(page * PAGE, page * PAGE + PAGE);
+    /* 缓存整份行数据，追加时接着切片用，不必重算排序 */
+    this._discRows = rows;
+    const show = Math.min(rows.length, Math.max(STEP, f.show || STEP));
+    if (f.show !== show) f.show = show;
 
+    const slice = rows.slice(0, show);
     const listHtml = slice.length
-      ? slice.map((r) => (r.sec
-        ? `<div class="dg-head"><b>${esc(r.sec.title)}</b><span>${r.sec.n} 人</span><em>${esc(r.sec.note)}</em></div>`
-        : this.discCard(r.d))).join('')
+      ? slice.map((r) => (r.sec ? this.sectionHead(r.sec) : this.discCard(r.d))).join('')
       : `<div class="card empty"><strong>${q ? '没有匹配的人' : '此处无人'}</strong>${q ? '换个字试试' : '去山门收第一批'}</div>`;
 
     return `<div id="discListWrap">
       <div class="disc-group">${listHtml}</div>
-      ${pages > 1 ? `<div class="pager">
-        <button class="btn sm" data-act="disc:page" data-arg="${page - 1}" ${page <= 0 ? 'disabled' : ''}>上一页</button>
-        <span>第 ${page + 1} / ${pages} 页 · 共 ${rows.length} 行</span>
-        <button class="btn sm" data-act="disc:page" data-arg="${page + 1}" ${page >= pages - 1 ? 'disabled' : ''}>下一页</button>
-      </div>` : ''}
+      ${rows.length > show ? `<div class="more-bar"><span>已显示 ${show} / ${rows.length}</span><button class="btn sm ghost" data-act="disc:more">继续加载</button></div>` : ''}
     </div>`;
+  },
+
+  sectionHead(sec) {
+    return `<div class="dg-head"><b>${esc(sec.title)}</b><span>${sec.n} 人</span><em>${esc(sec.note)}</em></div>`;
+  },
+
+  /* 滚到底再追加一屏：只 append，不动已有卡片，滚动位置不跳 */
+  loadMoreDisc() {
+    const rows = this._discRows;
+    const f = this.discFilter;
+    if (!rows || !rows.length) return;
+    const STEP = 30;
+    const show = f.show || STEP;
+    if (show >= rows.length) return;
+    const next = Math.min(rows.length, show + STEP);
+    const wrap = document.querySelector('#discListWrap .disc-group');
+    if (!wrap) return this.renderDiscList();
+    wrap.insertAdjacentHTML('beforeend', rows.slice(show, next)
+      .map((r) => (r.sec ? this.sectionHead(r.sec) : this.discCard(r.d))).join(''));
+    f.show = next;
+    const bar = document.querySelector('#discListWrap .more-bar');
+    if (!bar) return;
+    if (next >= rows.length) bar.remove();
+    else { const sp = bar.querySelector('span'); if (sp) sp.textContent = `已显示 ${next} / ${rows.length}`; }
   },
 
   /* 只换列表块：搜索时输入框焦点与光标保持不动 */
@@ -911,7 +968,18 @@ export const UI = {
     const next = tpl.firstElementChild;
     if (next) box.replaceWith(next);
     if (body) body.scrollTop = top;
-  },  discCard(d) {
+  },
+
+  /* 触底加载：离底 240px 就预取，手感上感觉不到"翻页" */
+  onPanelScroll() {
+    if (this.panel !== 'disciples') return;
+    const body = document.getElementById('panelBody');
+    if (!body) return;
+    if (body.scrollTop + body.clientHeight < body.scrollHeight - 240) return;
+    this.loadMoreDisc();
+  },
+
+  discCard(d) {
     const g = this.game;
     const r = g.realmInfo(d);
     const root = g.rootOf(d);
@@ -1338,7 +1406,12 @@ export const UI = {
         this.toast(next ? '已切到新版' : '已回退旧版，刷新后仍生效');
         break;
       }
-      case 'filter': { const [k, v] = arg.split(':'); this.discFilter[k] = v; this.renderPanel(); break; }
+      case 'filter': {
+        const [k, v] = arg.split(':');
+        this.discFilter[k] = v;
+        this.discFilter.show = 30;
+        this.renderPanel(); break;
+      }
       case 'pending:read': {
         markSeen(g, (this._matters || []).map((m) => m.ref));
         this.syncBadges(this._matters || []);
@@ -1424,6 +1497,7 @@ export const UI = {
       case 'disc:detail': this.openDisciple(Number(arg)); break;
       case 'disc:break': { const r = g.tryBreak(Number(arg)); this.toast(r.msg); done(); break; }
       case 'disc:convert': this.openConvert(Number(arg)); break;
+      case 'disc:more': this.loadMoreDisc(); break;
       case 'disc:page': {
         this.discFilter.page = Math.max(0, Number(arg) || 0);
         this.renderPanel(true);
@@ -1433,6 +1507,8 @@ export const UI = {
       case 'disc:rename': this.openRename(Number(arg)); break;
       case 'disc:heir': this.openEnshrine(Number(arg)); break;
       case 'org:quorum': { const r = g.forceQuorum(); this.toast(r.msg); done(); break; }
+      case 'auto:fold': this.autoFold = !this.autoFold; this.renderPanel(); break;
+      case 'auto:review': this.openReview(arg); break;
       case 'heir:guard': {
         const d = g.byId(Number(arg));
         if (!d) break;
@@ -1750,6 +1826,32 @@ export const UI = {
           },
         },
         { label: '再候', cls: 'ghost', onClick: (c) => c() },
+      ],
+    });
+  },
+
+  /* 追责：把某一类政务从阁中收回，改由祖师亲裁 */
+  openReview(areaKey) {
+    const g = this.game;
+    const a = AREA_BY_KEY[areaKey];
+    if (!a) return this.toast('无此类政务');
+    this.modal({
+      title: '追责 · ' + a.name,
+      sub: '收回阁中此项自决之权',
+      body: `<p class="hint">收回后，「${a.name}」这一类事务不再由阁中自行处置，改为逐件进待处理请祖师过目。
+        阁中声望 −6。已经办下的事不会倒回去 —— 只能管住往后。</p>`,
+      actions: [
+        {
+          label: '收回此权',
+          cls: 'primary',
+          onClick: (c) => {
+            const run = this.helpers.reviewAuto || ((k) => g.reviewAuto(k));
+            const r = run(areaKey);
+            this.toast(r && r.msg ? r.msg : '已收回');
+            c(); this.renderPanel(true); this.syncScene();
+          },
+        },
+        { label: '算了', cls: 'ghost', onClick: (c) => c() },
       ],
     });
   },
