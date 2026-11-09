@@ -653,6 +653,19 @@ export class Scene {
       }
     }
 
+    /* 坡面散树：只在高档位，补空山 */
+    if (QUALITY[this.q].detail) {
+      const rr = rng(5150);
+      for (let i = 0; i < 16; i++) {
+        const t = 0.08 + rr() * 0.84;
+        const l = lv[Math.min(9, Math.floor(t * 10))];
+        const side = rr() > 0.5 ? 1 : -1;
+        const x = cx + side * (Math.min(l.hl, l.hr) * (1.06 + rr() * 0.16));
+        const y = l.y - 4 - rr() * l.step * 0.5;
+        this.pine(g, x, y, 5 + rr() * 5);
+      }
+    }
+
     /* 山道：只在低三层折转，避开主建筑 */
     g.strokeStyle = 'rgba(104,84,58,.26)';
     g.lineWidth = 1.7;
