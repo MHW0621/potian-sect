@@ -268,8 +268,27 @@ export const NAMED_BACKGROUNDS = [
 ];
 
 /* ---------- 招收 ---------- */
-/* 招收成本与结果，前后端共用一份，避免各处各写一套 */
+/* 门派不设人数上限：人来人往靠粮秣与资源自然调节，不靠一道名额门槛。 */
+/* 每两年（720 日）山门大开一次，按资质分流；祖师亦可随时亲自开山收徒。 */
 export const RECRUIT = {
   servant: { name: '杂役', cost: { liangshi: 60 }, desc: '做粗活、跑腿、守山门；不占修炼位，也不出战' },
   formal: { name: '正式弟子', cost: { lingshi: 260, liangshi: 80 }, desc: '查验根骨后入门，可修炼、可出战、可转职' },
+  /* 批量开山：成本按人计，正式弟子另收灵石 */
+  batch: {
+    interval: 720,        // 每两年一次
+    min: 100,
+    max: 200,
+    costPerHead: { liangshi: 2.4 },
+    formalCostPerHead: { lingshi: 6 },
+    /* 资质门槛：根骨 mul ≥ 此值的进正式，其余入杂役 */
+    formalRootMul: 0.99,  // 三灵根及以上入正式，凡根与杂灵根入杂役
+    formalMin: 0.22,      // 正式弟子至少占总数的两成
+    formalMax: 0.46,
+  },
+  /* 祖师亲收：不受两年之限，随叫随收 */
+  manual: {
+    max: 200,             // 单次上限，防止一次收入上万
+    costPerHead: { liangshi: 3 },
+    formalCostPerHead: { lingshi: 8 },
+  },
 };

@@ -1243,17 +1243,66 @@ export class Scene {
   }
 
   /* 未开辟的山：整片淡墨压过去，只压一层，不逐级刷白条 */
+  /* 未开辟的山：只压一层薄雾，让山形与岩壁透出来。
+     之前压得太重（.46），六层存档的上半座山直接白成一张纸。 */
   paintFog(g) {
     const layers = this.model.layers || 1;
     if (layers >= 10) return;
     const { L } = this;
     const top = L.levels[Math.min(9, layers)] ? L.levels[Math.min(9, layers)].y : L.peakY;
     const grd = g.createLinearGradient(0, L.peakY - 20, 0, top + 10);
-    grd.addColorStop(0, 'rgba(247,241,229,.46)');
-    grd.addColorStop(0.62, 'rgba(246,239,226,.30)');
+    grd.addColorStop(0, 'rgba(247,241,229,.30)');
+    grd.addColorStop(0.55, 'rgba(246,239,226,.16)');
     grd.addColorStop(1, 'rgba(244,236,221,0)');
     g.fillStyle = grd;
     g.fillRect(-20, L.peakY - 40, this.W + 40, top - L.peakY + 60);
+
+    /* 云带：横着缠两道，把空山断开，别让上半部整片空着 */
+    const band = (y, h, a) => {
+      const c = g.createLinearGradient(0, y - h, 0, y + h);
+      c.addColorStop(0, 'rgba(250,246,236,0)');
+      c.addColorStop(0.45, `rgba(252,248,240,${a})`);
+      c.addColorStop(0.62, `rgba(248,243,232,${a * 0.8})`);
+      c.addColorStop(1, 'rgba(250,246,236,0)');
+      g.fillStyle = c;
+      g.beginPath();
+      g.ellipse(L.cx + (this.W * 0.04), y, this.W * 0.42, h, 0, 0, TAU);
+      g.fill();
+    };
+    const peakGap = (top - L.peakY) || 1;
+    band(L.peakY + peakGap * 0.26, Math.max(16, peakGap * 0.075), 0.72);
+    if (peakGap > 380) band(L.peakY + peakGap * 0.52, Math.max(13, peakGap * 0.06), 0.58);
+
+    /* 雾中远景：未开辟的层画极淡的屋脊剪影，让上半座山看着"已经在那里"，
+       而不是一片待填的白。只画形，不画热点，点不到。 */
+    g.save();
+    g.strokeStyle = 'rgba(96,80,58,.16)';
+    g.fillStyle = 'rgba(120,102,76,.055)';
+    g.lineWidth = 1;
+    for (let i = layers; i < 10; i++) {
+      const lv = L.levels[i];
+      if (!lv) continue;
+      const w = Math.min(lv.hl, lv.hr);
+      if (w < 60) continue;
+      const y = lv.y - 2;
+      /* 每层三座，错开一点都不至于排成队 */
+      const offs = [-0.42, 0.02, 0.4];
+      for (let k = 0; k < offs.length; k++) {
+        const bw = w * (0.13 + ((i + k) % 3) * 0.03);
+        const bh = bw * 0.62;
+        const x = L.cx + offs[k] * w * 0.86;
+        g.beginPath();
+        g.moveTo(x - bw * 0.62, y);
+        g.lineTo(x - bw * 0.62, y - bh * 0.62);
+        g.lineTo(x, y - bh);
+        g.lineTo(x + bw * 0.62, y - bh * 0.62);
+        g.lineTo(x + bw * 0.62, y);
+        g.closePath();
+        g.fill();
+        g.stroke();
+      }
+    }
+    g.restore();
   }
 
   /* ---------- 逐帧动画层 ---------- */

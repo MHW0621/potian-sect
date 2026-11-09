@@ -55,7 +55,7 @@ export const UI = {
   msgs: [],
   mods: {},
   scene: null,
-  discFilter: { type: 'all', sort: 'power', q: '' },
+  discFilter: { type: 'all', sort: 'power', q: '', page: 0 },
   msgFilter: 'all',
   templeTab: 'memo',
   gfx: gfxPref(),
@@ -95,6 +95,16 @@ export const UI = {
       });
     });
     document.getElementById('panelBody').addEventListener('click', (e) => this.onClick(e));
+    /* 搜索与翻页这类输入不该等点击：输入即筛，且不重建整个抽屉 */
+    document.getElementById('panelBody').addEventListener('input', (e) => {
+      const el = e.target;
+      if (!el || el.id !== 'discSearch') return;
+      this.discFilter.q = el.value;
+      this.discFilter.page = 0;
+      this._interactUntil = Date.now() + 800;
+      /* 只换列表区，不碰输入框，否则光标会跳 */
+      this.renderDiscList();
+    });
     /* 交互窗口：按下后 1.5 秒内不做自动重排 */
     const hold = () => { this._interactUntil = Date.now() + 1500; };
     document.getElementById('panelBody').addEventListener('pointerdown', hold, true);
@@ -292,9 +302,11 @@ export const UI = {
   },
 
   syncBadges(list) {
-    const unread = unreadCount(this.game, list);
-    const decide = list.filter((m) => m.level === 3).length;
-    const topLevel = list.length ? Math.max(...list.map((m) => m.level)) : 0;
+    /* 报备项不上红点：阁中已经办完的事，不该在祖师脸上闪 */
+    const real = list.filter((m) => !m.auto);
+    const unread = unreadCount(this.game, real);
+    const decide = real.filter((m) => m.level === 3).length;
+    const topLevel = real.length ? Math.max(...real.map((m) => m.level)) : 0;
     const setDot = (el, n, lv) => {
       if (!el) return;
       el.hidden = n <= 0;
@@ -304,7 +316,7 @@ export const UI = {
     setDot(document.getElementById('msgDot'), this.unreadNews(), 1);
 
     const pb = document.getElementById('pendingBadge');
-    if (pb) { pb.hidden = list.length === 0; pb.textContent = list.length; pb.className = 'rail-badge' + (topLevel === 2 ? ' lv2' : topLevel === 1 ? ' lv1' : ''); }
+    if (pb) { pb.hidden = real.length === 0; pb.textContent = real.length; pb.className = 'rail-badge' + (topLevel === 2 ? ' lv2' : topLevel === 1 ? ' lv1' : ''); }
     const tb = document.getElementById('templeBadge');
     if (tb) { tb.hidden = decide === 0; tb.textContent = decide; tb.className = 'rail-badge'; }
     const mb = document.getElementById('msgBadge');
@@ -462,15 +474,22 @@ export const UI = {
         <div class="card"><div class="card-head"><div class="t"><h3>自决记录</h3><small>破天阁</small></div></div>${this.autoLog(4)}</div>
       </div>`;
     }
-    const groups = [3, 2, 1].map((lv) => ({ lv, items: list.filter((m) => m.level === lv) })).filter((x) => x.items.length);
+    /* 分两栏：要祖师拍板的，和阁中已办只作报备的。
+       以前两者混在一张单子上，一堆"某弟子修为已满"把真正的大事淹掉了。 */
+    const decide = list.filter((m) => !m.auto);
+    const auto = list.filter((m) => m.auto);
+    const groups = [3, 2, 1]
+      .map((lv) => ({ lv, items: decide.filter((m) => m.level === lv) }))
+      .filter((x) => x.items.length);
+
     return `<div class="stack">
       <div class="card tight">
         <div class="spread">
-          <div><b style="font-family:var(--f-head)">共 ${list.length} 件</b>
-            <span class="sub">　待决 ${list.filter((m) => m.level === 3).length} · 重要 ${list.filter((m) => m.level === 2).length} · 日常 ${list.filter((m) => m.level === 1).length}</span></div>
+          <div><b style="font-family:var(--f-head)">待祖师裁决 ${decide.length} 件</b>
+            <span class="sub">　阁中报备 ${auto.length} 件</span></div>
           <button class="btn sm ghost" data-act="pending:read">全部已读</button>
         </div>
-        <p class="hint" style="margin-top:6px">待决事项须去祖师殿批复；日常事务破天阁会自行处置，此处只作备查。</p>
+        <p class="hint" style="margin-top:6px">席位补缺、弟子突破、选拔排期、疗伤归队都已交破天阁自办，只在下方报备一行；要您过目的只剩这些。</p>
       </div>
       ${groups.map((grp) => `
         <div class="stack" style="gap:8px">
@@ -488,6 +507,21 @@ export const UI = {
               </div>
             </div>`).join('')}
         </div>`).join('')}
+
+      ${auto.length ? `<div class="stack" style="gap:8px">
+        <div class="spread" style="padding:0 2px"><span class="sub">阁中已办 · 报备</span><span class="sub">${auto.length}</span></div>
+        ${auto.map((m) => `
+          <div class="matter lv1 is-auto">
+            <div class="m-main">
+              <div class="m-title">${esc(m.title)}</div>
+              <div class="m-desc">${esc(m.desc || '')}</div>
+            </div>
+            <span class="m-lv">报备</span>
+            <div class="m-act">
+              <button class="btn sm ghost" data-act="matter:go" data-arg="${esc(m.ref)}">查看</button>
+            </div>
+          </div>`).join('')}
+      </div>` : ''}
       <p class="hint center">暂缓的事项四十五日内不再提示。</p>
     </div>`;
   },
@@ -732,88 +766,149 @@ export const UI = {
     const g = this.game;
     const s = g.save;
     const f = this.discFilter;
+    const total = s.disciples.length;
+    const formalN = g.formal().length;
+    const servantN = g.servants().length;
+    const staffN = g.staff().length;
+    const bnCount = g.formal().reduce((n, d) => n + (d.state === 'bottleneck' ? 1 : 0), 0);
+
+    /* 亲传候册：够格未册封的人只在这里出现，不混进日常列表 */
+    const ready = g.heirCandidates();
+    const heirNow = g.heirCount();
+    const heirMax = g.heirCap();
+    const full = heirNow >= heirMax;
+    const heirCard = ready.length ? `<div class="card heir-card">
+      <div class="card-head">
+        <div class="t"><h3>亲传候册</h3><small>第八步以上 · 双灵根起 · 唯祖师可册</small></div>
+        <span class="pill ${full ? '' : 'gold'}">${full ? '名额已满' : `${heirNow} / ${heirMax} 已在册`}</span>
+      </div>
+      ${full ? '<p class="hint">祖师亲授精力有限，须再开山一层才有新名额。</p>' : `<div class="heir-list">
+        ${ready.slice(0, 8).map((d) => `<div class="heir-row">
+          <span class="hn">${esc(d.name)}</span>
+          <span class="hi">${esc(g.rootOf(d).name)} · ${esc(g.realmInfo(d).name)} · 功勋 ${Math.round(d.gongxian)}</span>
+          <button class="btn sm gold" data-act="disc:heir" data-arg="${d.id}">册封</button>
+        </div>`).join('')}
+      </div>`}
+      ${ready.length > 8 ? `<p class="hint center">候册共 ${ready.length} 人，此处只列天资最高的八位；其余可在下方按步数查看。</p>` : ''}
+    </div>` : '';
+
+    return `<div class="stack">
+      <div class="card recruit-card">
+        <div class="card-head">
+          <div class="t"><h3>招收入门</h3><small>在册 ${fmt(total)} 人 · 正式 ${fmt(formalN)} · 杂役 ${fmt(servantN)}${staffN ? ` · 转职 ${staffN}` : ''}</small></div>
+          ${bnCount ? `<button class="btn sm ghost" data-act="exam">第三步选拔 · 待考 ${bnCount}</button>` : ''}
+        </div>
+        <div class="rec-inputs">
+          <label><span>人数</span><input id="recruitCount" type="number" min="1" max="200" value="1" inputmode="numeric"></label>
+          <label><span>赐姓</span><input id="recruitSurname" type="text" maxlength="2" placeholder="不改"></label>
+          <label><span>字辈</span><input id="recruitGen" type="text" maxlength="1" placeholder="随取"></label>
+        </div>
+        <div class="rec-grid">
+          <div class="rec">
+            <div class="rec-top"><b>收正式弟子</b><span class="rec-cost">灵石 ${RECRUIT.formal.cost.lingshi} · 粮 ${RECRUIT.formal.cost.liangshi}</span></div>
+            <p class="rec-desc">可修炼、可出战、可转职。天赋靠查验，不收废人。</p>
+            <button class="btn sm primary" data-act="recruit" data-arg="formal">按上方数量收</button>
+          </div>
+          <div class="rec">
+            <div class="rec-top"><b>收杂役</b><span class="rec-cost">粮 ${RECRUIT.servant.cost.liangshi}</span></div>
+            <p class="rec-desc">跑腿、守门、下田。不占修炼位，也不出战。</p>
+            <button class="btn sm" data-act="recruit" data-arg="servant">按上方数量收</button>
+          </div>
+        </div>
+        <div class="rec-wide">
+          <div class="rw-top"><b>亲自开山</b><span>按根骨分流 · 一次可至两百人</span></div>
+          <p class="rec-desc">招一大批，根骨达标者入正式，其余入杂役。粮秣不够只收得起几个人。</p>
+          <button class="btn sm gold" data-act="recruit" data-arg="batch">开山收徒</button>
+        </div>
+      </div>
+
+      ${heirCard}
+
+      <div class="card tight">
+        <div class="row" style="flex-wrap:wrap">
+          ${[['all', `全部 ${fmt(total)}`], ['formal', `正式 ${formalN}`], ['servant', `杂役 ${servantN}`], ['staff', `转职 ${staffN}`], ['break', `待突破 ${bnCount}`]]
+        .map(([k, n]) => `<button class="btn sm ${f.type === k ? 'primary' : ''}" data-act="filter" data-arg="type:${k}">${n}</button>`).join('')}
+        </div>
+        <div class="row" style="flex-wrap:wrap;margin-top:8px">
+          ${[['power', '战力'], ['step', '步数'], ['life', '寿元'], ['demon', '心魔'], ['join', '入门']]
+        .map(([k, n]) => `<button class="btn sm ${f.sort === k ? 'ghost' : ''}" data-act="filter" data-arg="sort:${k}">${n}</button>`).join('')}
+          <input class="disc-search" id="discSearch" type="search" placeholder="搜索姓名" value="${esc(f.q || '')}">
+        </div>
+      </div>
+
+      ${this.discListHtml()}
+    </div>`;
+  },
+
+  /* 列表与分页单独成块：搜索、翻页只换这一块，不重建整个抽屉 */
+  discListHtml() {
+    const g = this.game;
+    const s = g.save;
+    const f = this.discFilter;
+    const PAGE = 24;
     const sorters = {
       power: (a, b) => g.power(b) - g.power(a),
-      step: (a, b) => (b.step || 0) - (a.step || 0) || b.star - a.star,
+      step: (a, b) => (b.step || 0) - (a.step || 0) || (b.star || 0) - (a.star || 0),
       life: (a, b) => (b.life - b.age) - (a.life - a.age),
       join: (a, b) => b.joinedDay - a.joinedDay,
       demon: (a, b) => b.demon - a.demon,
     };
     const cmp = sorters[f.sort] || sorters.power;
-    const cap = g.cap();
-    const total = s.disciples.length;
-    const formal = s.disciples.filter((d) => d.type === 'formal').sort(cmp);
-    const servant = s.disciples.filter((d) => d.type === 'servant').sort(cmp);
-    const staff = s.disciples.filter((d) => d.type === 'staff').sort(cmp);
-    const broken = s.disciples.filter((d) => d.state === 'bottleneck');
+    const q = (f.q || '').trim();
+    /* 先筛再排：一千人时也只排一次、只画一页。
+       slice() 必须有 —— g.formal() 给的是缓存数组，原地 sort 会把它打乱。 */
+    const shape = (list) => (q ? list.filter((d) => d.name.includes(q)) : list.slice()).sort(cmp);
 
-    const afford = (cost) => Object.entries(cost).every(([k, v]) => (s.res[k] || 0) >= v);
-    const costTxt = (cost) => Object.entries(cost).map(([k, v]) => `${(RES_BY_KEY[k] || {}).name || k} ${v}`).join(' · ');
-
-    const recBtn = (key) => {
-      const r = RECRUIT[key];
-      const full = total >= cap;
-      const poor = !afford(r.cost);
-      const off = full || poor;
-      const why = full ? `已满 ${cap} 人，先开辟更高层` : poor ? `缺 ${costTxt(r.cost)}` : '';
-      return `<div class="rec">
-        <div class="rec-top"><b>${r.name}</b><span class="rec-cost">${costTxt(r.cost)}</span></div>
-        <p class="rec-desc">${r.desc}</p>
-        <button class="btn sm ${key === 'formal' ? 'primary' : ''}" data-act="recruit" data-arg="${key}" ${off ? 'disabled' : ''}>
-          ${off ? why : `招一名${r.name}`}
-        </button>
-      </div>`;
+    const rows = [];
+    const section = (key, title, note, list) => {
+      if (!list.length) return;
+      rows.push({ sec: { key, title, note, n: list.length } });
+      for (const d of list) rows.push({ d });
     };
+    const flat = (list) => { for (const d of list) rows.push({ d }); };
 
-    const group = (title, list, note) => {
-      if (!list.length) return '';
-      return `<div class="disc-group">
-        <div class="dg-head"><b>${title}</b><span>${list.length} 人</span><em>${note}</em></div>
-        <div class="dg-body">${list.slice(0, 60).map((d) => this.discCard(d)).join('')}</div>
-      </div>`;
-    };
-
-    const filtered = (list) => (list.length
-      ? `<div class="stack">${list.slice(0, 60).map((d) => this.discCard(d)).join('')}</div>`
-      : '<div class="card empty"><strong>此处无人</strong>换个筛选项看看。</div>');
-
-    let body;
     if (f.type === 'all') {
-      body = group('正式弟子', formal, '修炼、出战、转职')
-        + group('杂役', servant, '跑腿、守门，占口粮')
-        + group('已转职', staff, '在机构当值')
-        || '<div class="card empty"><strong>还没有人</strong>先在山门收第一批。</div>';
-    } else if (f.type === 'break') body = filtered(broken);
-    else if (f.type === 'formal') body = filtered(formal);
-    else if (f.type === 'servant') body = filtered(servant);
-    else body = filtered(staff);
+      section('formal', '正式弟子', '修炼 · 出战 · 转职', shape(g.formal()));
+      section('servant', '杂役', '跑腿 · 守门 · 占口粮', shape(g.servants()));
+      section('staff', '已转职', '在机构当值', shape(g.staff()));
+    } else if (f.type === 'formal') flat(shape(g.formal()));
+    else if (f.type === 'servant') flat(shape(g.servants()));
+    else if (f.type === 'staff') flat(shape(g.staff()));
+    else flat(shape(g.formal().filter((d) => d.state === 'bottleneck')));
 
-    const examPool = formal.filter((d) => d.step === 3 && d.state === 'bottleneck' && d.tries3 < 3);
-    return `<div class="stack">
-      <div class="card recruit-card">
-        <div class="card-head">
-          <div class="t"><h3>招收入门</h3><small>在册 ${total} / ${cap} 人</small></div>
-          ${examPool.length ? `<button class="btn sm ghost" data-act="exam">第三步选拔 · ${examPool.length} 人</button>` : ''}
-        </div>
-        <div class="rec-grid">${recBtn('formal')}${recBtn('servant')}</div>
-        <div class="cap-bar"><i style="width:${Math.min(100, (total / cap) * 100)}%"></i></div>
-      </div>
+    const pages = Math.max(1, Math.ceil(rows.length / PAGE));
+    const page = Math.min(Math.max(0, f.page || 0), pages - 1);
+    if (page !== f.page) f.page = page;
+    const slice = rows.slice(page * PAGE, page * PAGE + PAGE);
 
-      <div class="card tight">
-        <div class="row" style="flex-wrap:wrap">
-          ${[['all', '全部'], ['formal', '正式'], ['servant', '杂役'], ['staff', '已转职'], ['break', '待突破']]
-        .map(([k, n]) => `<button class="btn sm ${f.type === k ? 'primary' : ''}" data-act="filter" data-arg="type:${k}">${n}${k === 'break' && broken.length ? ` ${broken.length}` : ''}</button>`).join('')}
-        </div>
-        <div class="row" style="flex-wrap:wrap;margin-top:8px">
-          ${[['power', '战力'], ['step', '步数'], ['life', '寿元'], ['demon', '心魔'], ['join', '入门']]
-        .map(([k, n]) => `<button class="btn sm ${f.sort === k ? 'ghost' : ''}" data-act="filter" data-arg="sort:${k}">${n}</button>`).join('')}
-        </div>
-      </div>
-      ${body}
+    const listHtml = slice.length
+      ? slice.map((r) => (r.sec
+        ? `<div class="dg-head"><b>${esc(r.sec.title)}</b><span>${r.sec.n} 人</span><em>${esc(r.sec.note)}</em></div>`
+        : this.discCard(r.d))).join('')
+      : `<div class="card empty"><strong>${q ? '没有匹配的人' : '此处无人'}</strong>${q ? '换个字试试' : '去山门收第一批'}</div>`;
+
+    return `<div id="discListWrap">
+      <div class="disc-group">${listHtml}</div>
+      ${pages > 1 ? `<div class="pager">
+        <button class="btn sm" data-act="disc:page" data-arg="${page - 1}" ${page <= 0 ? 'disabled' : ''}>上一页</button>
+        <span>第 ${page + 1} / ${pages} 页 · 共 ${rows.length} 行</span>
+        <button class="btn sm" data-act="disc:page" data-arg="${page + 1}" ${page >= pages - 1 ? 'disabled' : ''}>下一页</button>
+      </div>` : ''}
     </div>`;
   },
 
-  discCard(d) {
+  /* 只换列表块：搜索时输入框焦点与光标保持不动 */
+  renderDiscList() {
+    const box = document.getElementById('discListWrap');
+    if (!box) return this.renderPanel(true);
+    const body = document.getElementById('panelBody');
+    const top = body ? body.scrollTop : 0;
+    const tpl = document.createElement('div');
+    tpl.innerHTML = this.discListHtml();
+    const next = tpl.firstElementChild;
+    if (next) box.replaceWith(next);
+    if (body) body.scrollTop = top;
+  },  discCard(d) {
     const g = this.game;
     const r = g.realmInfo(d);
     const root = g.rootOf(d);
@@ -846,10 +941,11 @@ export const UI = {
       </div>
       <div class="row" style="flex-wrap:wrap">
         <button class="btn sm" data-act="disc:detail" data-arg="${d.id}">详情</button>
+        <button class="btn sm ghost" data-act="disc:rename" data-arg="${d.id}">赐名</button>
         ${d.type === 'formal' && d.state === 'bottleneck' && d.step < 9 && d.step !== 3 ? `<button class="btn sm primary" data-act="disc:break" data-arg="${d.id}">突破</button>` : ''}
         ${d.type === 'formal' && d.step >= 4 ? `<button class="btn sm ghost" data-act="disc:convert" data-arg="${d.id}">转职</button>` : ''}
         ${d.type === 'staff' ? `<button class="btn sm ghost" data-act="disc:back" data-arg="${d.id}">复归弟子</button>` : ''}
-        ${d.type === 'formal' && d.step === 8 ? `<button class="btn sm gold" data-act="disc:heir" data-arg="${d.id}">指定亲传</button>` : ''}
+        ${d.type === 'formal' && d.step === 8 && g.enshrineCheck(d).ok ? `<button class="btn sm gold" data-act="disc:heir" data-arg="${d.id}">册封亲传</button>` : ''}
       </div>
     </div>`;
   },
@@ -1282,11 +1378,34 @@ export const UI = {
       case 'gfx:motion': this.gfx.motion = !this.gfx.motion; this.saveGfx(); this.applyGfx(); this.renderPanel(); break;
       case 'story:open': this.openStory(arg); break;
       case 'evt:open': this.openEvent(); break;
-      case 'recruit': this.helpers.recruit(arg); break;
+      case 'recruit': {
+        /* 数量与赐名从招收卡的输入框读，读完再调，避免一次收两百人全靠猜 */
+        const val = (id, dflt) => {
+          const el = document.getElementById(id);
+          const v = el ? String(el.value || '').trim() : '';
+          return v || dflt;
+        };
+        const count = Number(val('recruitCount', '1')) || 1;
+        this.helpers.recruit({
+          kind: arg,
+          count,
+          surname: val('recruitSurname', ''),
+          generation: val('recruitGen', ''),
+        });
+        break;
+      }
       case 'exam': { const r = g.batchExam(); this.toast(r.msg); done(); break; }
       case 'disc:detail': this.openDisciple(Number(arg)); break;
       case 'disc:break': { const r = g.tryBreak(Number(arg)); this.toast(r.msg); done(); break; }
       case 'disc:convert': this.openConvert(Number(arg)); break;
+      case 'disc:page': {
+        this.discFilter.page = Math.max(0, Number(arg) || 0);
+        this.renderPanel(true);
+        document.getElementById('panelBody').scrollTop = 0;
+        break;
+      }
+      case 'disc:rename': this.openRename(Number(arg)); break;
+      case 'disc:heir': this.openEnshrine(Number(arg)); break;
       case 'disc:back': {
         const d = g.byId(Number(arg));
         if (d) { d.type = 'formal'; d.step = d.prevStep || 4; d.state = 'cultivate'; d.staffInst = null; }
@@ -1327,7 +1446,6 @@ export const UI = {
       case 'dip:gift': { const r = g.diplomacy(arg, 'gift'); this.toast(r.msg); done(); break; }
       case 'dip:press': { const r = g.diplomacy(arg, 'press'); this.toast(r.msg); done(); break; }
       case 'layer:open': { const r = g.openNextLayer(); this.toast(r.msg); done(); break; }
-      case 'disc:heir': { const r = g.designateHeir(Number(arg)); this.toast(r.msg); done(); break; }
       default: break;
     }
   },
@@ -1524,6 +1642,74 @@ export const UI = {
         { label: '转入护法堂', cls: 'primary', onClick: (c) => { const r = g.convert(id, 'hufatang'); this.toast(r.msg); c(); this.render(); this.helpers.autoSave && this.helpers.autoSave(); } },
         { label: '转入长老会', cls: 'primary', onClick: (c) => { const r = g.convert(id, 'zhanglaohui'); this.toast(r.msg); c(); this.render(); this.helpers.autoSave && this.helpers.autoSave(); } },
         { label: '取消', cls: 'ghost', onClick: (c) => c() },
+      ],
+    });
+  },
+
+  /* 祖师赐名：任何人、任何时候都能改名，改动记入宗门史 */
+  openRename(id) {
+    const g = this.game; const d = g.byId(id);
+    if (!d) return;
+    const suggest = d.name;
+    this.modal({
+      title: '祖师赐名',
+      sub: `${g.stepTitle(d)} · ${g.rootOf(d).name} · 原名「${d.name}」`,
+      body: `<div class="field"><label for="renameInput">新名</label>
+        <input id="renameInput" type="text" maxlength="12" value="${esc(suggest)}" autocomplete="off"></div>
+        <p class="hint">赐名不改变任何数值，只会写进宗门史。${d.renamed ? `此徒已被赐名 ${d.renamed} 次。` : ''}</p>`,
+      actions: [
+        {
+          label: '定了',
+          cls: 'primary',
+          onClick: (c) => {
+            const el = document.getElementById('renameInput');
+            const name = el ? el.value : '';
+            const run = this.helpers.renameDisciple || ((i, n) => g.renameDisciple(i, n));
+            const r = run(d.id, name);
+            this.toast(r && r.msg ? r.msg : '已改名');
+            c();
+            this.renderPanel(true);
+          },
+        },
+        { label: '再想', cls: 'ghost', onClick: (c) => c() },
+      ],
+      onMount: (root) => {
+        const el = root.querySelector('#renameInput');
+        if (el) { el.focus(); el.select(); }
+      },
+    });
+  },
+
+  /* 第九步册封：唯祖师可定，天赋只是门槛不是保证 */
+  openEnshrine(id) {
+    const g = this.game; const d = g.byId(id);
+    if (!d) return;
+    const chk = g.enshrineCheck(d);
+    if (!chk.ok) return this.toast(chk.why);
+    const r = g.rootOf(d);
+    this.modal({
+      title: '册封亲传',
+      sub: '第九步不由晋升而来，只由祖师亲册',
+      body: `<div class="enshrine-pick">
+        <div class="ep-n">${esc(d.name)}</div>
+        <div class="ep-m">${esc(g.stepTitle(d))} · ${esc(g.realmInfo(d).name)} · ${esc(r.name)}（×${r.mul}）</div>
+        <div class="ep-m">功勋 ${Math.round(d.gongxian)} · 忠诚 ${Math.round(d.loyalty)} · 心魔 ${Math.round(d.demon)}</div>
+      </div>
+      <p class="hint">册封后此徒列第九步亲传，可入弟子阁听事，宗门声望 +40。此操作不可逆。</p>`,
+      actions: [
+        {
+          label: '册为亲传',
+          cls: 'gold',
+          onClick: (c) => {
+            const run = this.helpers.enshrine || ((i) => g.enshrine(i));
+            const res = run(d.id);
+            this.toast(res && res.msg ? res.msg : '已册封');
+            c();
+            this.renderPanel(true);
+            this.syncScene();
+          },
+        },
+        { label: '再候', cls: 'ghost', onClick: (c) => c() },
       ],
     });
   },
