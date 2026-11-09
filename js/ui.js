@@ -565,6 +565,21 @@ export const UI = {
         </div>
       </div>
       <div class="card">
+        <div class="card-head"><div class="t"><h3>账号</h3></div></div>
+        ${(() => {
+          const a = (this.helpers && this.helpers.account) || {};
+          return `<div class="kv" style="font-size:12px">
+            <span>账号 <b>${esc(a.username || '—')}</b></span><span>称呼 <b>${esc(a.nick || '—')}</b></span>
+            <span>角色 <b>${a.role === 'admin' ? '管理员' : '玩家'}</b></span>
+          </div>
+          <div class="row" style="margin-top:12px;flex-wrap:wrap">
+            <button class="btn ghost" data-act="passwd">修改口令</button>
+            ${a.role === 'admin' ? '<button class="btn gold" data-act="admin">管理台</button>' : ''}
+          </div>
+          <p class="hint">账号由宗门管理方统一开立，站点不提供手机号、邮箱等自助注册入口。</p>`;
+        })()}
+      </div>
+      <div class="card">
         <div class="card-head"><div class="t"><h3>关于</h3></div></div>
         <p class="hint">《破天宗》网页版 · 依据《破天宗修仙模拟器游戏设计开发文档 V1.3》实现。<br>
         掌柜的话：这里没有自由交易市场，也没有资源换成现实价值的通道；后台不改数值，只发兑换码。</p>
@@ -638,6 +653,8 @@ export const UI = {
       }
       case 'save:now': this.helpers.forceSave(); break;
       case 'signout': this.helpers.signOut(); break;
+      case 'passwd': this.helpers.changePass && this.helpers.changePass(); break;
+      case 'admin': this.helpers.openAdmin && this.helpers.openAdmin(); break;
       case 'dip:gift': { const r = g.diplomacy(arg, 'gift'); this.toast(r.msg); this.render(); this.helpers.autoSave && this.helpers.autoSave(); break; }
       case 'dip:press': { const r = g.diplomacy(arg, 'press'); this.toast(r.msg); this.render(); this.helpers.autoSave && this.helpers.autoSave(); break; }
       case 'layer:open': { const r = g.openNextLayer(); this.toast(r.msg); this.render(); this.helpers.autoSave && this.helpers.autoSave(); break; }

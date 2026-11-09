@@ -1,5 +1,6 @@
 /* 破天宗 · 云服务层
- * 账号、存档、榜单、兑换码。
+ * 自建账号体系：账号只能由管理员创建，玩家不可自助注册。
+ * 口令经服务端加盐多次散列后存储，客户端只持有会话令牌。
  */
 
 const PUBLIC_CONFIG = {
@@ -8,8 +9,11 @@ const PUBLIC_CONFIG = {
   publishableKey: 'wbpk_VAGgbXsD36Il9ImstxMN8y_ov7XC2ckFiMYKQB442ggUv4v6ArwZbKW',
 };
 
+const TOKEN_KEY = 'potian.token';
+const ACCOUNT_KEY = 'potian.account';
+
 let cloud = null;
-let currentUid = null;
+let account = null;
 
 export function getCloud() {
   if (cloud) return cloud;
@@ -25,203 +29,215 @@ export function getCloud() {
   return cloud;
 }
 
-/* ---------- 账号 ---------- */
-export async function currentSession() {
+/* ---------- 底层调用 ---------- */
+export function token() {
+  try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; }
+}
+
+function setToken(t) {
   try {
-    const { data, error } = await getCloud().auth.getSession();
-    if (error) return null;
-    currentUid = data && data.user ? data.user.id : null;
-    return data || null;
+    if (t) localStorage.setItem(TOKEN_KEY, t);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch (e) { /* 隐私模式忽略 */ }
+}
+
+async function call(name, args) {
+  const res = await getCloud().database.rpc(name, args || {});
+  if (res && res.error) {
+    const err = new Error((res.error && res.error.message) || '云端请求失败');
+    err.cloud = res.error;
+    throw err;
+  }
+  return (res && res.data !== undefined) ? res.data : null;
+}
+
+/* ---------- 账号 ---------- */
+export function currentAccount() { return account; }
+export function isAdmin() { return !!(account && account.role === 'admin'); }
+export function displayName() {
+  if (!account) return '道友';
+  return account.nick || account.username || '道友';
+}
+
+function remember(tok, acc) {
+  account = acc || null;
+  setToken(tok || '');
+  try {
+    if (acc) localStorage.setItem(ACCOUNT_KEY, JSON.stringify(acc));
+    else localStorage.removeItem(ACCOUNT_KEY);
+  } catch (e) { /* ignore */ }
+}
+
+export async function login(username, password) {
+  let data;
+  try {
+    data = await call('account_login', { p_user: username, p_pass: password });
+  } catch (e) {
+    return { ok: false, reason: 'error', msg: friendly(e) };
+  }
+  if (!data || !data.ok) {
+    const map = {
+      no_account: '账号不存在，请联系宗门管理方',
+      bad_password: '口令不正确',
+      disabled: '此账号已被停用',
+    };
+    return { ok: false, reason: data && data.reason, msg: map[data && data.reason] || '登录失败' };
+  }
+  remember(data.token, data.account);
+  return { ok: true, account: data.account };
+}
+
+/* 用本地令牌恢复会话；失效则清空 */
+export async function restore() {
+  const tok = token();
+  if (!tok) return null;
+  try {
+    const data = await call('account_me', { p_token: tok });
+    if (!data || !data.ok) { remember('', null); return null; }
+    account = data.account;
+    return account;
   } catch (e) {
     return null;
   }
 }
 
-export async function signOut() {
-  try { await getCloud().auth.signOut(); } catch (e) { /* ignore */ }
+export async function logout() {
+  const tok = token();
+  remember('', null);
+  if (tok) { try { await call('account_logout', { p_token: tok }); } catch (e) { /* ignore */ } }
 }
 
-let pendingOtp = null;
-
-export async function sendOtp({ email, phone }) {
-  const c = getCloud();
-  const payload = email ? { email } : { phone };
-  const { data, error } = await c.auth.sendOtp(payload);
-  if (error) return { ok: false, msg: friendly(error) };
-  pendingOtp = { kind: email ? 'email' : 'phone', value: email || phone, verificationId: data.verificationId, isExistingUser: data.isExistingUser };
-  return { ok: true };
-}
-
-export async function verifyOtp(code) {
-  if (!pendingOtp) return { ok: false, msg: '请先获取验证码' };
-  const c = getCloud();
-  const { data, error } = await c.auth.verifyOtp({
-    [pendingOtp.kind]: pendingOtp.value,
-    verificationId: pendingOtp.verificationId,
-    isExistingUser: pendingOtp.isExistingUser,
-    token: code,
-  });
-  if (error) return { ok: false, msg: friendly(error) };
-  pendingOtp = null;
-  return { ok: true, session: data };
-}
-
-export async function signInWorkBuddy() {
-  const c = getCloud();
-  const back = new URL(location.href);
-  back.pathname = '/';
-  for (const k of ['code', 'state', 'provider']) back.searchParams.delete(k);
-  const { data, error } = await c.auth.signInWithOAuth({ provider: 'workbuddy', redirectTo: back.toString() });
-  if (error) return { ok: false, msg: friendly(error) };
-  location.assign(data.url);
-  return { ok: true, redirecting: true };
-}
-
-/* OAuth / 验证码回调分发 */
-export async function handleCallback() {
-  const url = new URL(location.href);
-  if (!url.searchParams.has('code') && !url.searchParams.has('error')) return { handled: false };
-  const provider = url.searchParams.get('provider');
-  if (provider !== 'workbuddy' && provider !== 'wechat') return { handled: false, error: '授权回调缺少登录方式标识' };
-  const c = getCloud();
-  const fn = provider === 'workbuddy' ? c.auth.handleWorkBuddyCallback : c.auth.handleWechatWebCallback;
-  if (typeof fn !== 'function') return { handled: true, error: '当前云端组件不支持该登录方式' };
-  const { data, error } = await fn.call(c.auth);
-  if (error) return { handled: true, error: friendly(error) };
-  for (const k of ['code', 'state', 'provider']) url.searchParams.delete(k);
-  history.replaceState(null, '', url.pathname + url.search + url.hash);
-  return { handled: true, session: data || null };
-}
-
-function friendly(err) {
-  const code = err && (err.kind || err.code || '');
-  const m = (err && err.message) || '请求失败';
-  if (String(code).includes('unauthenticated') || String(code).includes('invalid_grant')) return '登录已失效，请重新登录';
-  if (m.includes('未打开')) return '该登录方式尚未开启，请改用其他方式';
-  if (m.includes('expired') || m.includes('过期')) return '验证码已过期，请重新获取';
-  return m;
+export async function changePassword(oldPass, newPass) {
+  try {
+    const data = await call('account_change_pass', { p_token: token(), p_old: oldPass, p_new: newPass });
+    if (!data || !data.ok) {
+      const map = { unauthenticated: '登录已失效，请重新登录', bad_password: '原口令不正确', weak: '新口令至少 6 位' };
+      return { ok: false, msg: map[data && data.reason] || '修改失败' };
+    }
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, msg: friendly(e) };
+  }
 }
 
 /* ---------- 存档 ---------- */
 export async function listSaves() {
-  const c = getCloud();
-  const { data, error } = await c.database
-    .from('saves')
-    .select('id, slot, sect_name, founder_name, stage, max_step, disciple_count, revision, updated_at, data')
-    .order('slot', { ascending: true });
-  if (error) throw new Error(error.message || '读取存档失败');
-  return data || [];
+  const data = await call('save_list', { p_token: token() });
+  return Array.isArray(data) ? data : [];
 }
 
 export async function loadSave(slot) {
-  const c = getCloud();
-  const { data, error } = await c.database
-    .from('saves')
-    .select('*')
-    .eq('slot', slot)
-    .maybeSingle();
-  if (error) throw new Error(error.message || '读取存档失败');
-  return data;
+  const data = await call('save_get', { p_token: token(), p_slot: slot });
+  if (!data || !data.ok) return null;
+  return data.row;
 }
 
-export async function insertSave(save, ownerName) {
-  const c = getCloud();
-  const row = {
-    slot: save.slot,
-    sect_name: save.sect.name,
-    founder_name: save.sect.founder,
-    stage: save.sect.stage,
-    max_step: save.stats.peakStep || 1,
-    disciple_count: save.disciples.length,
-    revision: save.revision || 1,
-    data: save,
-    owner_name: ownerName || null,
-  };
-  const { data, error } = await c.database.from('saves').insert(row).select();
-  if (error) throw new Error(error.message || '创建存档失败');
-  return data && data[0];
-}
-
-/* 带修订号校验的写入：不一致时抛 conflict */
-export async function updateSave(id, save, expectedRevision, ownerName) {
-  const c = getCloud();
-  const row = {
-    sect_name: save.sect.name,
-    founder_name: save.sect.founder,
-    stage: save.sect.stage,
-    max_step: save.stats.peakStep || 1,
-    disciple_count: save.disciples.length,
-    revision: expectedRevision + 1,
-    data: save,
-    updated_at: new Date().toISOString(),
-    owner_name: ownerName || null,
-  };
-  const { data, error } = await c.database
-    .from('saves')
-    .update(row)
-    .eq('id', id)
-    .eq('revision', expectedRevision)
-    .select();
-  if (error) throw new Error(error.message || '保存失败');
-  if (!data || data.length === 0) {
-    const err = new Error('数据已在其他设备更新，已为你刷新');
-    err.conflict = true;
-    throw err;
+/* 写入：带修订号校验。冲突返回 { conflict: true } */
+export async function putSave(save, expectedRevision) {
+  const data = await call('save_put', {
+    p_token: token(),
+    p_slot: save.slot,
+    p_data: save,
+    p_expected: expectedRevision == null ? null : Number(expectedRevision),
+  });
+  if (!data || !data.ok) {
+    if (data && data.reason === 'conflict') return { ok: false, conflict: true };
+    if (data && data.reason === 'unauthenticated') return { ok: false, auth: true };
+    return { ok: false, msg: '保存失败' };
   }
-  return data[0];
+  return { ok: true, revision: Number(data.revision), id: data.id };
 }
 
-export async function deleteSave(id) {
-  const c = getCloud();
-  const { data, error } = await c.database.from('saves').delete().eq('id', id).select();
-  if (error) throw new Error(error.message || '删除失败');
-  return Array.isArray(data) ? data.length : 0;
+export async function deleteSave(slot) {
+  const data = await call('save_del', { p_token: token(), p_slot: slot });
+  return !!(data && data.ok);
 }
 
 /* ---------- 榜单 ---------- */
 export async function syncRanking(save) {
   try {
-    const c = getCloud();
-    const row = {
-      sect_name: save.sect.name,
-      founder_name: save.sect.founder,
-      season: 1,
-      renown: save.sect.renown || 0,
-      max_step: save.stats.peakStep || 1,
-      disciple_count: save.disciples.length,
-      stage: save.sect.stage,
-      updated_at: new Date().toISOString(),
-    };
-    let q = c.database.from('rankings').select('id').eq('season', 1);
-    if (currentUid) q = q.eq('owner_id', currentUid);
-    else q = q.eq('sect_name', save.sect.name);
-    const { data } = await q.limit(1);
-    if (data && data.length) {
-      await c.database.from('rankings').update(row).eq('id', data[0].id);
-    } else {
-      await c.database.from('rankings').insert(row);
-    }
-  } catch (e) {
-    /* 榜单同步失败不影响主流程 */
-  }
+    await call('rank_push', {
+      p_token: token(),
+      p_season: 1,
+      p_row: {
+        sect_name: save.sect.name,
+        founder_name: save.sect.founder,
+        renown: Math.round(save.sect.renown || 0),
+        max_step: (save.stats && save.stats.peakStep) || 1,
+        disciple_count: (save.disciples || []).length,
+        stage: save.sect.stage || 1,
+      },
+    });
+  } catch (e) { /* 榜单失败不影响主流程 */ }
 }
 
 export async function fetchRanking(limit = 50) {
-  const c = getCloud();
-  const { data, error } = await c.database
-    .from('rankings')
-    .select('sect_name, founder_name, renown, max_step, disciple_count, updated_at')
-    .order('renown', { ascending: false })
-    .order('max_step', { ascending: false })
-    .limit(limit);
-  if (error) return [];
-  return data || [];
+  try {
+    const data = await call('rank_top', { p_limit: limit });
+    return Array.isArray(data) ? data : [];
+  } catch (e) {
+    return [];
+  }
 }
 
 /* ---------- 兑换码 ---------- */
 export async function redeem(code, slot) {
-  const c = getCloud();
-  const { data, error } = await c.database.rpc('redeem_code', { p_code: code, p_slot: slot });
-  if (error) return { ok: false, reason: 'error', msg: error.message || '兑换失败' };
-  return data || { ok: false, reason: 'error' };
+  try {
+    const data = await call('redeem_code', { p_token: token(), p_code: code, p_slot: slot });
+    if (!data) return { ok: false, reason: 'error' };
+    return data;
+  } catch (e) {
+    return { ok: false, reason: 'error', msg: friendly(e) };
+  }
+}
+
+/* ---------- 管理员 ---------- */
+function adminCall(name, args) {
+  return call(name, Object.assign({ p_token: token() }, args || {}));
+}
+
+export const admin = {
+  async list() {
+    const d = await adminCall('admin_account_list');
+    return Array.isArray(d) ? d : [];
+  },
+  async create({ username, password, nick, role, note }) {
+    const d = await adminCall('admin_account_create', {
+      p_user: username, p_pass: password, p_nick: nick, p_role: role || 'player', p_note: note,
+    });
+    if (!d || !d.ok) {
+      const map = {
+        forbidden: '需要管理员权限', bad_username: '账号名须为 3-20 位小写字母、数字或下划线',
+        weak: '口令至少 6 位', exists: '该账号名已被占用',
+      };
+      return { ok: false, msg: map[d && d.reason] || '创建失败' };
+    }
+    return { ok: true, username: d.username };
+  },
+  async update(username, action, value) {
+    const d = await adminCall('admin_account_update', { p_user: username, p_action: action, p_value: value });
+    if (!d || !d.ok) {
+      const map = { forbidden: '需要管理员权限', not_found: '账号不存在', weak: '口令至少 6 位', self: '不能对当前登录账号执行此操作' };
+      return { ok: false, msg: map[d && d.reason] || '操作失败' };
+    }
+    return { ok: true };
+  },
+  async redeemList() {
+    const d = await adminCall('admin_redeem_list');
+    return Array.isArray(d) ? d : [];
+  },
+  async redeemSet(code, reward, note, active = true) {
+    const d = await adminCall('admin_redeem_set', { p_code: code, p_reward: reward, p_note: note, p_active: active });
+    if (!d || !d.ok) {
+      const map = { forbidden: '需要管理员权限', bad_code: '兑换码须为 3-24 位大写字母、数字或下划线' };
+      return { ok: false, msg: map[d && d.reason] || '操作失败' };
+    }
+    return { ok: true };
+  },
+};
+
+function friendly(err) {
+  const m = (err && err.message) || '请求失败';
+  if (/failed to fetch|network|NetworkError/i.test(m)) return '无法连接云端，请检查网络后重试';
+  return m;
 }

@@ -21,30 +21,20 @@
     </div>
 
     <div class="card auth-card">
-      <div class="tabs" role="tablist">
-        <button class="tab is-on" data-auth-tab="phone">手机号</button>
-        <button class="tab" data-auth-tab="email">邮箱</button>
-      </div>
-
       <form id="authForm" autocomplete="on">
         <label class="field">
-          <span id="authIdLabel">手机号</span>
-          <input id="authId" type="tel" inputmode="numeric" placeholder="请输入 11 位手机号" maxlength="60" required>
+          <span>宗门账号</span>
+          <input id="authUser" autocomplete="username" autocapitalize="off" spellcheck="false"
+                 placeholder="由宗门管理方发放" maxlength="20" required>
         </label>
         <label class="field">
-          <span>验证码</span>
-          <div class="row">
-            <input id="authCode" type="text" inputmode="numeric" placeholder="6 位验证码" maxlength="8" required>
-            <button type="button" class="btn ghost" id="btnSendCode">获取验证码</button>
-          </div>
+          <span>口令</span>
+          <input id="authPass" type="password" autocomplete="current-password" placeholder="至少 6 位" maxlength="64" required>
         </label>
-        <p class="hint" id="authHint">未注册的账号将在验证后自动创建。</p>
-        <button type="submit" class="btn primary block" id="btnLogin">验 证 入 宗</button>
+        <p class="hint" id="authHint">账号由宗门管理方统一开立，此处不开放自助注册。</p>
+        <button type="submit" class="btn primary block" id="btnLogin">入 宗</button>
       </form>
-
-      <div class="divider"><span>或</span></div>
-      <button class="btn outline block" id="btnWorkbuddy">使用 WorkBuddy 登录</button>
-      <p class="hint tiny">账号在全部设备通用，宗门数据保存在云端。</p>
+      <p class="hint tiny">尚未持账号者，请向宗门管理方申领。同一账号在手机、平板与电脑上通用，宗门数据存于云端。</p>
     </div>
   </div>
 </section>
@@ -57,10 +47,32 @@
         <h2>择一宗门</h2>
         <p class="sub" id="slotsUser">—</p>
       </div>
-      <button class="btn ghost" id="btnSignOut">退出</button>
+      <div class="row">
+        <button class="btn ghost hide" id="btnAdmin">管理台</button>
+        <button class="btn ghost" id="btnSignOut">退出</button>
+      </div>
     </header>
     <div class="slot-grid" id="slotGrid"></div>
     <p class="hint center" id="slotsHint"></p>
+  </div>
+</section>
+
+<!-- ============ 管理台（仅管理员） ============ -->
+<section id="view-admin" class="view">
+  <div class="admin-wrap">
+    <header class="slots-head">
+      <div>
+        <h2>宗门管理台</h2>
+        <p class="sub" id="adminWho">—</p>
+      </div>
+      <button class="btn ghost" id="btnAdminBack">返回</button>
+    </header>
+    <div class="tabs" id="adminTabs" role="tablist">
+      <button class="tab is-on" data-atab="accounts">账号</button>
+      <button class="tab" data-atab="codes">兑换码</button>
+      <button class="tab" data-atab="notice">须知</button>
+    </div>
+    <div id="adminStage"></div>
   </div>
 </section>
 

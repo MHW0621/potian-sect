@@ -374,3 +374,21 @@ ul { margin: 0; padding: 0; list-style: none; }
   .hstats .st { display: none; }
   .hstats { gap: 6px; }
 }
+
+/* ---------- 管理台 ---------- */
+.hide { display: none !important; }
+.admin-wrap { max-width: 1040px; margin: 0 auto; padding: 5vh 20px 8vh; }
+.admin-wrap .tabs { max-width: 320px; }
+.form-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+.form-grid .field { margin: 0; }
+.form-grid select {
+  width: 100%; padding: 10px 12px; font: inherit; color: var(--ink);
+  background: rgba(255, 255, 255, .7); border: 1px solid var(--line); border-radius: 8px;
+}
+#view-admin .item .name { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+#view-admin .item .act { flex-wrap: wrap; justify-content: flex-end; }
+@media (max-width: 768px) {
+  .admin-wrap { padding: 24px 14px 60px; }
+  #view-admin .item { align-items: flex-start; flex-direction: column; gap: 8px; }
+  #view-admin .item .act { justify-content: flex-start; }
+}

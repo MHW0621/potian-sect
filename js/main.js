@@ -3,6 +3,7 @@ import { Game, migrate } from './engine.js';
 import { UI } from './ui.js';
 import { TICK_MS, DAYS_PER_TICK, OFFLINE_CAP_DAYS, RANDOM_EVENTS } from './config.js';
 import * as cloud from './cloud.js';
+import { Admin } from './admin.js';
 
 const DAYS_PER_SEC = DAYS_PER_TICK / (TICK_MS / 1000);
 const AUTOSAVE_MS = 8000;
@@ -34,15 +35,8 @@ async function boot() {
   bindSlotView();
   bindGameChrome();
 
-  try {
-    const cb = await cloud.handleCallback();
-    if (cb.error) {
-      toast(cb.error);
-    }
-  } catch (e) { /* 忽略：非回调场景 */ }
-
-  const session = await cloud.currentSession();
-  if (session) enterSlots(session);
+  const acc = await cloud.restore();
+  if (acc) enterSlots(acc);
   else show('view-auth');
 
   setInterval(loop, TICK_MS);
@@ -50,67 +44,22 @@ async function boot() {
   window.addEventListener('beforeunload', () => { if (state.dirty) { try { flush(false); } catch (e) {} } });
 }
 
-/* ---------- 登录 ---------- */
-let authMode = 'phone';
-let codeSent = false;
-
+/* ---------- 登录（账号由管理台开立，无自助注册） ---------- */
 function bindAuth() {
-  document.querySelectorAll('[data-auth-tab]').forEach((b) => {
-    b.addEventListener('click', () => {
-      authMode = b.dataset.authTab;
-      document.querySelectorAll('[data-auth-tab]').forEach((x) => x.classList.toggle('is-on', x === b));
-      const id = document.getElementById('authId');
-      const label = document.getElementById('authIdLabel');
-      if (authMode === 'phone') {
-        label.textContent = '手机号';
-        id.type = 'tel'; id.inputMode = 'numeric';
-        id.placeholder = '请输入 11 位手机号'; id.maxLength = 11;
-      } else {
-        label.textContent = '邮箱';
-        id.type = 'email'; id.inputMode = 'email';
-        id.placeholder = 'name@example.com'; id.maxLength = 60;
-      }
-      id.value = '';
-      setHint('未注册的账号将在验证后自动创建。');
-    });
-  });
-
-  document.getElementById('btnSendCode').addEventListener('click', async () => {
-    const val = document.getElementById('authId').value.trim();
-    if (authMode === 'phone' && !/^1\d{10}$/.test(val)) return setHint('请输入正确的 11 位手机号', true);
-    if (authMode === 'email' && !/^\S+@\S+\.\S+$/.test(val)) return setHint('请输入正确的邮箱地址', true);
-    const btn = document.getElementById('btnSendCode');
-    btn.disabled = true; btn.textContent = '发送中';
-    const r = await cloud.sendOtp(authMode === 'phone' ? { phone: val } : { email: val });
-    btn.disabled = false;
-    if (!r.ok) { btn.textContent = '获取验证码'; return setHint(r.msg, true); }
-    codeSent = true;
-    let left = 60;
-    btn.textContent = `${left}s`;
-    const t = setInterval(() => {
-      left--; btn.textContent = left > 0 ? `${left}s` : '获取验证码';
-      if (left <= 0) clearInterval(t);
-    }, 1000);
-    setHint('验证码已发送，请查收。');
-  });
-
   document.getElementById('authForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const code = document.getElementById('authCode').value.trim();
-    if (!codeSent) return setHint('请先获取验证码', true);
-    if (!code) return setHint('请输入验证码', true);
+    const user = (document.getElementById('authUser').value || '').trim().toLowerCase();
+    const pass = document.getElementById('authPass').value || '';
+    if (!user) return setHint('请输入账号', true);
+    if (!pass) return setHint('请输入口令', true);
     const btn = document.getElementById('btnLogin');
     btn.disabled = true; btn.textContent = '验证中';
-    const r = await cloud.verifyOtp(code);
-    btn.disabled = false; btn.textContent = '验 证 入 宗';
+    const r = await cloud.login(user, pass);
+    btn.disabled = false; btn.textContent = '入 宗';
     if (!r.ok) return setHint(r.msg, true);
-    const s = await cloud.currentSession();
-    if (s) enterSlots(s); else setHint('登录状态获取失败，请重试', true);
-  });
-
-  document.getElementById('btnWorkbuddy').addEventListener('click', async () => {
-    const r = await cloud.signInWorkBuddy();
-    if (!r.ok) setHint(r.msg, true);
+    document.getElementById('authPass').value = '';
+    setHint('账号由宗门管理方统一开立，此处不开放自助注册。');
+    enterSlots(r.account);
   });
 
   document.getElementById('btnSignOut').addEventListener('click', doSignOut);
@@ -123,8 +72,10 @@ function setHint(text, bad) {
 }
 
 async function doSignOut() {
-  await cloud.signOut();
+  await cloud.logout();
   state.game = null; state.session = null; state.rows = [];
+  const btn = document.getElementById('btnAdmin');
+  if (btn) btn.classList.add('hide');
   show('view-auth');
 }
 
@@ -144,9 +95,20 @@ function bindSlotView() {
 async function enterSlots(session) {
   state.session = session;
   show('view-slots');
-  const name = (session.user && (session.user.name || session.user.email || session.user.phone)) || '道友';
-  document.getElementById('slotsUser').textContent = `${name} · 云端存档`;
+  const who = (session.nick || session.username) + (session.role === 'admin' ? ' · 管理员' : '');
+  document.getElementById('slotsUser').textContent = `${who} · 云端存档`;
   document.getElementById('slotsHint').textContent = '同一账号在手机、平板与电脑上登录，看到的是同一份宗门。';
+  const ab = document.getElementById('btnAdmin');
+  if (ab) {
+    ab.classList.toggle('hide', session.role !== 'admin');
+    if (!ab._bound) {
+      ab._bound = true;
+      ab.addEventListener('click', () => {
+        Admin.helpers = { back: () => show('view-slots') };
+        Admin.open();
+      });
+    }
+  }
   await refreshRows();
   renderSlots();
 }
@@ -212,11 +174,13 @@ async function doCreate(slot, close) {
   if (!founder) return toast('请填写祖师道号');
   const save = Game.create({ sectName, founderName: founder, slot }).save;
   try {
-    const row = await cloud.insertSave(save, ownerName());
-    state.rows.push(row);
+    const r = await cloud.putSave(save, null);
+    if (!r.ok) throw new Error(r.msg || '开宗失败');
+    save.revision = r.revision;
     close();
+    await refreshRows();
     renderSlots();
-    openSlot(slot);
+    startGame({ slot, data: save, revision: r.revision }, r.revision);
   } catch (e) {
     toast(e.message);
   }
@@ -230,32 +194,30 @@ async function deleteSlot(slot) {
     sub: '宗门、弟子、资源与剧情进度将一并清除',
     body: `<p class="hint">此操作不可撤销。若只是想换个方式查看，请先导出或截图留存。</p>`,
     actions: [
-      { label: '确认删除', cls: 'danger', onClick: async (c) => { await cloud.deleteSave(row.id); c(); await refreshRows(); renderSlots(); } },
+      { label: '确认删除', cls: 'danger', onClick: async (c) => { await cloud.deleteSave(slot); c(); await refreshRows(); renderSlots(); } },
       { label: '取消', cls: 'ghost', onClick: (c) => c() },
     ],
   });
 }
 
 function ownerName() {
-  const u = state.session && state.session.user;
-  return (u && (u.name || u.email || u.phone)) || null;
+  return cloud.displayName();
 }
 
 async function openSlot(slot) {
   try {
     const row = await cloud.loadSave(slot);
     if (!row) return toast('存档不存在');
-    startGame(row);
+    startGame(row, row.revision);
   } catch (e) {
     toast(e.message);
   }
 }
 
 /* ---------- 游戏启动 ---------- */
-function startGame(row) {
+function startGame(row, revision) {
   const save = migrate(row.data);
-  save.__rowId = row.id;
-  save.revision = row.revision || save.revision || 1;
+  save.revision = revision || row.revision || save.revision || 1;
   save.slot = row.slot;
 
   const game = new Game(save, {
@@ -285,6 +247,12 @@ function startGame(row) {
     refreshRank: () => refreshRank(),
     ranking: state.ranking,
     opponents: state.opponents,
+    account: cloud.currentAccount(),
+    openAdmin: () => {
+      Admin.helpers = { back: () => { show('view-game'); UI.render(); } };
+      Admin.open();
+    },
+    changePass: () => openChangePass(),
   };
 
   UI.mount(game, helpers);
@@ -324,18 +292,23 @@ async function flush(explicit) {
   state.saving = true;
   const rev = g.save.revision;
   try {
-    const row = await cloud.updateSave(g.save.__rowId, g.save, rev, ownerName());
-    g.save.revision = row.revision;
-    state.dirty = false;
-    if (explicit) toast('已保存到云端');
-    cloud.syncRanking(g.save);
-  } catch (e) {
-    if (e.conflict) {
+    const r = await cloud.putSave(g.save, rev);
+    if (r.ok) {
+      g.save.revision = r.revision;
+      state.dirty = false;
+      if (explicit) toast('已保存到云端');
+      cloud.syncRanking(g.save);
+    } else if (r.conflict) {
       toast('数据已在其他设备更新，已为你刷新');
       await openSlot(g.save.slot);
+    } else if (r.auth) {
+      toast('登录已失效，请重新入宗');
+      doSignOut();
     } else if (explicit) {
-      toast('保存失败：' + e.message);
+      toast('保存失败：' + (r.msg || '云端拒绝写入'));
     }
+  } catch (e) {
+    if (explicit) toast('保存失败：' + e.message);
   } finally {
     state.saving = false;
   }
@@ -472,8 +445,30 @@ function openRedeem() {
   });
 }
 
-function resName(k) {
-  const m = { lingshi: '灵石', liangshi: '粮食', lingzhi: '灵植', lingyao: '灵药', danyao: '丹药', qicai: '炼器材料', fulu: '符箓材料', zhenfa: '阵法材料', yaoshou: '妖兽材料', kuangshi: '矿石', qizhen: '奇珍异宝', gongfa: '功法残页' };
+/* ---------- 修改口令 ---------- */
+function openChangePass() {
+  const acc = cloud.currentAccount() || {};
+  UI.modal({
+    title: '修改口令',
+    sub: `账号 ${acc.username || ''}`,
+    body: `<label class="field"><span>原口令</span><input id="op" type="password" maxlength="64" autocomplete="current-password"></label>
+      <label class="field"><span>新口令</span><input id="np2" type="password" maxlength="64" autocomplete="new-password" placeholder="至少 6 位"></label>
+      <p class="hint">修改后，其他设备上的登录会失效。</p>`,
+    actions: [
+      { label: '确认修改', cls: 'primary', onClick: async (c) => {
+          const o = document.getElementById('op').value || '';
+          const n = document.getElementById('np2').value || '';
+          if (n.length < 6) return toast('新口令至少 6 位');
+          const r = await cloud.changePassword(o, n);
+          if (!r.ok) return toast(r.msg);
+          c(); toast('口令已修改');
+        } },
+      { label: '取消', cls: 'ghost', onClick: (c) => c() },
+    ],
+  });
+}
+
+function resName(k) {  const m = { lingshi: '灵石', liangshi: '粮食', lingzhi: '灵植', lingyao: '灵药', danyao: '丹药', qicai: '炼器材料', fulu: '符箓材料', zhenfa: '阵法材料', yaoshou: '妖兽材料', kuangshi: '矿石', qizhen: '奇珍异宝', gongfa: '功法残页' };
   return m[k] || k;
 }
 
