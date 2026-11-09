@@ -58,6 +58,9 @@ export class Scene {
     this.t = 0;
     this.hotspots = {};
     this._bg = null;
+    /* 云雾单独一层离屏：每帧重建渐变最费，而云雾分不出 20 帧与 30 帧 */
+    this._mid = null;
+    this._midT = -1;
     this._raf = 0;
     this._frames = 0;
     this._fpsAcc = 0;
@@ -99,7 +102,7 @@ export class Scene {
   setModel(model) {
     const prev = this.model;
     this.model = Object.assign({}, prev, model || {});
-    if (prev.layers !== this.model.layers) this._bg = null;
+    if (prev.layers !== this.model.layers) { this._bg = null; this._mid = null; }
     this.updateBadges();
     this._dirty = true;
     if (!this.motion) this.frame(0, true);
@@ -120,6 +123,7 @@ export class Scene {
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.layout();
     this._bg = null;
+    this._mid = null;
     this.positionHotspots();
     if (!this.motion) this.frame(0, true);
   }
@@ -307,9 +311,12 @@ export class Scene {
     const step = (ts) => {
       this._raf = requestAnimationFrame(step);
       if (this.paused || document.hidden) return;
-      /* 限帧：场景是静态水墨底 + 几处缓动，30 帧已够，省一半合成开销 */
+      /* 限帧：场景是静态水墨底 + 几处缓动。
+         有飘字、有选中、有悬停时 30 帧；什么都没动就降到 20 帧 —— 省电也省合成。 */
+      const busy = this.selected || this.hovered
+        || (this.model && this.model.floaters && Object.keys(this.model.floaters).length > 0);
       const gap = ts - (this._drawAt || 0);
-      if (gap < 1000 / 30) return;
+      if (gap < 1000 / (busy ? 30 : 20)) return;
       const dt = Math.min(96, gap);
       this._drawAt = ts;
       this.frame(dt / 1000, false);
@@ -359,8 +366,23 @@ export class Scene {
     const ctx = this.ctx;
     ctx.clearRect(0, 0, this.W, this.H);
     ctx.drawImage(this._bg, 0, 0, this.W, this.H);
-    this.drawClouds(ctx);
-    this.drawMist(ctx);
+    /* 云雾层：20 帧重画一次就够，中间帧直接贴图，省掉一半路径与渐变 */
+    if (!this._mid) {
+      const mc = document.createElement('canvas');
+      mc.width = Math.round(this.W * this.dpr);
+      mc.height = Math.round(this.H * this.dpr);
+      mc.getContext('2d').setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      this._mid = mc;
+      this._midT = -1;
+    }
+    if (!this.motion || this.t - this._midT > 0.05) {
+      const mg = this._mid.getContext('2d');
+      mg.clearRect(0, 0, this.W, this.H);
+      this.drawClouds(mg);
+      this.drawMist(mg);
+      this._midT = this.t;
+    }
+    ctx.drawImage(this._mid, 0, 0, this.W, this.H);
     this.drawFigures(ctx);
     this.drawGlow(ctx);
     this.drawSelection(ctx);
