@@ -846,7 +846,12 @@ export const UI = {
         ${ready.slice(0, 10).map((d) => `<div class="heir-row">
           <span class="hn">${esc(d.name)}</span>
           <span class="hi">${esc(g.rootOf(d).name)} · ${esc(g.realmInfo(d).name)} · 综合 ${Math.round(g.heirScore(d))} · 功勋 ${Math.round(d.gongxian)}</span>
-          <button class="btn sm gold" data-act="disc:heir" data-arg="${d.id}">册封</button>
+          ${(() => {
+      const o = g.orderOf('enshrine', d.id);
+      return o
+        ? `<span class="pill mute">在办 ${Math.max(0, o.dueDay - g.save.day)} 日</span>`
+        : `<button class="btn sm gold" data-act="disc:heir" data-arg="${d.id}">册封</button>`;
+    })()}
         </div>`).join('')}
       </div>
       <p class="hint">名额不设上限：够格就能册，册不册在祖师。天赋只是门票，综合分只定先后。${ready.length > 10 ? `另有 ${ready.length - 10} 人候册，此处只列综合分前十。` : ''}</p>`
@@ -1044,12 +1049,55 @@ export const UI = {
         ${d.type === 'formal' && d.state === 'bottleneck' && d.step < 9 && d.step !== 3 ? `<button class="btn sm primary" data-act="disc:break" data-arg="${d.id}">突破</button>` : ''}
         ${d.type === 'formal' && d.step >= 4 ? `<button class="btn sm ghost" data-act="disc:convert" data-arg="${d.id}">转职</button>` : ''}
         ${d.type === 'staff' ? `<button class="btn sm ghost" data-act="disc:back" data-arg="${d.id}">复归弟子</button>` : ''}
-        ${d.type === 'formal' && d.step === 8 && g.enshrineCheck(d).ok ? `<button class="btn sm gold" data-act="disc:heir" data-arg="${d.id}">册封亲传</button>` : ''}
+        ${d.type === 'formal' && d.step === 8 && g.enshrineCheck(d).ok
+    ? (() => {
+      const o = g.orderOf('enshrine', d.id);
+      return o
+        ? `<button class="btn sm ghost" disabled>册封礼在办 · ${Math.max(0, o.dueDay - g.save.day)} 日</button>`
+        : `<button class="btn sm gold" data-act="disc:heir" data-arg="${d.id}">册封亲传</button>`;
+    })()
+    : ''}
       </div>
     </div>`;
   },
 
   /* ---------- 机构 ---------- */
+  /* 在办文牍：旨意下了不算数，办完才算数。
+     这是"组织像真机构"最直白的一块 —— 祖师看到的是进度，不是瞬移。 */
+  orderCard() {
+    const g = this.game;
+    const list = g.orders();
+    const cap = g.orderCapacity();
+    const queued = list.filter((o) => o.queued).length;
+
+    if (!list.length) {
+      return `<div class="card tight"><div class="spread">
+        <div><b>在办文牍</b><div class="hint" style="margin:2px 0 0">阁中手头无事。旨意一下即入此列，到期结案才报备。</div></div>
+        <span class="pill mute">空 · 可并行 ${cap} 件</span></div></div>`;
+    }
+
+    const rows = list.slice().sort((a, b) => a.dueDay - b.dueDay).map((o) => {
+      const left = Math.max(0, o.dueDay - g.save.day);
+      const span = Math.max(1, o.dueDay - o.madeDay);
+      const pct = Math.min(100, Math.round(((g.save.day - o.madeDay) / span) * 100));
+      return `<div class="item"><div class="main">
+        <div class="name">${esc(o.title)}${o.queued ? ' <span class="pill mute">积压中</span>' : ''}</div>
+        <div class="meta"><span>${esc(o.actor)} 承办</span><span>第 ${o.madeDay} 日下旨</span><span>${left ? left + ' 日后结案' : '今日结案'}</span></div>
+        <div class="bar" style="margin-top:5px"><i style="width:${pct}%"></i></div>
+      </div></div>`;
+    }).join('');
+
+    return `<div class="card">
+      <div class="card-head">
+        <div class="t"><h3>在办文牍</h3><small>旨意已下 · 到期结案 · 结案才报备</small></div>
+        <span class="pill ${queued ? 'gold' : 'jade'}">在办 ${list.length} · 可并行 ${cap}</span>
+      </div>
+      <div class="list">${rows}</div>
+      ${queued ? `<p class="hint" style="color:var(--seal)">积压 ${queued} 件：超出阁中人手的部分每件顺延 ${2} 日。增设阁老席位或在阁中指派执事，方能提速。</p>`
+    : '<p class="hint">阁中尚有余力。事多过人手时才会积压。</p>'}
+    </div>`;
+  },
+
   pOrg() {
     const g = this.game; const s = g.save;
     const q = g.elderQuorum();
@@ -1078,6 +1126,7 @@ export const UI = {
 
     const heirs = g.formal().filter((d) => d.step === 9);
     return `<div class="stack">
+      ${this.orderCard()}
       <div class="card tight"><p class="hint">第${g.maxStep() || 0}步为当前最高。弟子阁席位随山门层数开（今 ${g.seatCount('dizige')} 席），亲传、核心弟子皆可入，不足时内门降格任职；空缺由破天阁按阶梯自行补选，也可在此亲择。</p></div>
       ${q.ok ? '' : `<div class="card tight"><div class="spread"><div><b>阁中无人主事</b><div class="hint" style="margin:2px 0 0">宗务仍按旧档慢办（周期 ×${ELDER.idleMul}），不至积压。指一人入阁即可复常。</div></div><button class="btn sm primary" data-act="org:quorum">指派一人入阁</button></div></div>`}
       ${blocks}
