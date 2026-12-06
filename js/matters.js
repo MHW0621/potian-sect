@@ -2,7 +2,7 @@
  * 事项不落冗余副本：全部由存档状态推导，因此多端看到的待办天然一致。
  * 只有「已读 / 暂缓」这类个人处置状态存在 matterState 里。
  */
-import { INSTITUTIONS, RES_BY_KEY, REGIONS, LAYERS, AREAS, AREA_BY_KEY } from './config.js';
+import { INSTITUTIONS, RES_BY_KEY, REGIONS, LAYERS, AREAS, AREA_BY_KEY, ECON, EXAM } from './config.js';
 
 const AREA_BY_LOG = Object.fromEntries(AREAS.map((a) => [a.log, a]));
 import { STORY_BY_ID } from './story.js';
@@ -39,10 +39,18 @@ export function deriveMatters(g) {
     out.push(m);
   };
 
-  /* 剧情与异动：必须由祖师裁决 */
+  /* 剧情与异动：必须由祖师裁决。
+     但同一个幕次不能一次堆四张卡 —— 玩家会学会忽略红点，而不是读完。 */
+  const perAct = {};
+  const actsSeen = new Set();
   (s.story.pending || []).forEach((id) => {
     const n = STORY_BY_ID[id];
     if (!n) return;
+    perAct[n.act] = (perAct[n.act] || 0);
+    if (perAct[n.act] >= 2) return;
+    if (actsSeen.size >= 2 && !actsSeen.has(n.act)) return;
+    perAct[n.act]++;
+    actsSeen.add(n.act);
     add({
       ref: `story:${id}`, level: 3, kind: 'story', building: 'temple',
       title: n.title, desc: `第${n.act}幕 · 候祖师一言`,
@@ -54,6 +62,18 @@ export function deriveMatters(g) {
       ref: `evt:${g.pendingEvent.key}`, level: 3, kind: 'event', building: 'temple',
       title: g.pendingEvent.name, desc: '大世界异动，候祖师一言',
       act: { type: 'event', arg: g.pendingEvent.key },
+    });
+  }
+
+  /* 拍卖会：两年一开，开槌后三十日内有效。
+     它是年例，不是常设商铺 —— 错过就散，这样才有"赶会"的意思。 */
+  const yr = s.yearly || {};
+  if (yr.auctionDay && s.day - yr.auctionDay <= 30 && yr.auctionDone !== yr.auctionDay) {
+    add({
+      ref: `auction:${yr.auctionDay}`, level: 3, kind: 'auction', building: 'city',
+      title: '拍卖会已开槌',
+      desc: `商盟在落雁城开槌，还有 ${Math.max(0, 30 - (s.day - yr.auctionDay))} 日散会`,
+      act: { type: 'temple', arg: 'temple' },
     });
   }
 
@@ -86,13 +106,33 @@ export function deriveMatters(g) {
     });
   }
 
-  /* 粮秣：真正的宗门生死，留 */
-  if ((s.res.liangshi || 0) < 200) {
+  /* 粮秣：唯一能让玩家输掉的东西，必须在见底之前就报。
+     旧版只在存粮 < 200 时才说，可那时离断粮只剩几天，来不及做任何处置。 */
+  const L = g.econLedger ? g.econLedger() : null;
+  const dry = L && L.net.liangshi < -0.01 ? L.grainDays : Infinity;
+  if ((s.res.liangshi || 0) < 200 || dry <= 90) {
+    const lvl = (s.res.liangshi || 0) < 60 || dry <= 30 ? 3 : 2;
     add({
-      ref: 'res:liangshi', level: (s.res.liangshi || 0) < 60 ? 3 : 2, kind: 'res', building: 'field',
-      title: '粮仓告急', desc: `存粮 ${Math.round(s.res.liangshi || 0)}，日耗约 ${Math.round(s.disciples.length * 0.16)}`,
+      ref: 'res:liangshi', level: lvl, kind: 'res', building: 'field',
+      title: dry <= 90 ? '粮将断' : '粮仓告急',
+      desc: `存粮 ${Math.round(s.res.liangshi || 0)}，日净 ${L ? L.net.liangshi.toFixed(1) : '?'}`
+        + (dry !== Infinity ? `，约 ${dry} 日见底` : ''),
       act: { type: 'panel', arg: 'workshop' },
     });
+  }
+
+  /* 三步引导：只在新手期出现，做完就消失，不占长线玩家的案头 */
+  if (g.guideSteps) {
+    const steps = g.guideSteps();
+    const left = steps.filter((x) => !x.done);
+    if (left.length && s.day < 400) {
+      add({
+        ref: 'guide', level: 2, kind: 'guide', building: 'gate',
+        title: `开局三件事 · ${steps.length - left.length}/${steps.length}`,
+        desc: `${left[0].name} — ${left[0].desc}`,
+        act: { type: 'panel', arg: left[0].panel || 'workshop' },
+      });
+    }
   }
 
   /* 山门无人：开局指引 */
@@ -124,12 +164,30 @@ export function deriveMatters(g) {
       act: { type: 'panel', arg: 'org' },
     });
   }
-  const brk = bn.filter((d) => d.step < 8);
+  /* 报备必须属实：界面写"已排期"，引擎里就得真的有人办。
+     旧版把第三步也塞进这个计数，于是「173 人修为已满 · 阁中已排期」挂了五年，
+     实际 _autoBreak 对第三步直接返回 —— 玩家会先怀疑自己没找对入口，再怀疑游戏在骗他。 */
+  const BRK_LEAD = 15;   // 阁中办一件突破的周期，与 _autoBreak 的实际节奏对齐
+
+  const third = bn.filter((d) => d.step === 3);
+  if (third.length) {
+    const next = g.nextExamDay ? g.nextExamDay() : 0;
+    const wait = Math.max(0, next - s.day);
+    const retry = third.filter((d) => (d.tries3 || 0) >= 2).length;
+    auto.push({
+      ref: 'auto:exam', level: 1, auto: true, kind: 'exam', area: 'exam', building: 'dorm',
+      title: `${third.length} 人待选拔`,
+      desc: `第 ${next} 日开考（还有 ${wait} 日）· 落选两次者 ${retry} 人${retry ? '，三次即转任执事' : ''}`,
+      act: { type: 'panel', arg: 'disciples' },
+    });
+  }
+
+  const brk = bn.filter((d) => d.step > 3 && d.step < 8);
   if (brk.length) {
     auto.push({
       ref: 'auto:break', level: 1, auto: true, kind: 'break', building: 'dorm',
       title: `${brk.length} 人修为已满`,
-      desc: '阁中已排期，按例推进或留级',
+      desc: `阁中按例安排突破，约 ${BRK_LEAD} 日一批，耗丹药`,
       act: { type: 'panel', arg: 'disciples' },
     });
   }
@@ -238,6 +296,37 @@ export function memorials(g) {
   const s = g.save;
   const list = [];
   const fmt = (n) => (n >= 10000 ? (n / 10000).toFixed(1) + '万' : Math.round(n));
+
+  /* 〇、拍卖会（年例）：只在开槌后三十日内有效。
+     放在最前，是因为它有期限 —— 别的疏可以留中，这个不行。 */
+  const yr = s.yearly || {};
+  if (yr.auctionDay && s.day - yr.auctionDay <= 30 && yr.auctionDone !== yr.auctionDay) {
+    const lots = g.auctionLots();
+    list.push({
+      ref: `auction:${yr.auctionDay}`, kind: 'auction', seal: '槌',
+      title: '落雁城拍卖', from: '万宝商盟 · 请帖',
+      cause: `台上三件：${lots.map((l) => `${l.name}（${l.price} 灵石，${l.desc}）`).join('；')}。库中灵石 ${fmt(s.res.lingshi || 0)}。`,
+      impact: '三十日内不决，此会即散，东西归他人。明年再来，未必还是这些。',
+      note: '价高者得。宗门不必每会必买。',
+      options: lots.map((l) => ({
+        label: `拍下${l.name}`,
+        detail: `耗灵石 ${l.price}，得${l.name}。`,
+        disabled: (s.res.lingshi || 0) < l.price,
+        run: () => {
+          g.addRes(Object.assign({ lingshi: -l.price }, l.res));
+          s.yearly.auctionDone = yr.auctionDay;
+          return { ok: true, msg: `${l.name} 已入宗门库房` };
+        },
+      })).concat([{
+        label: '不举牌，散会',
+        detail: '分文不出。此会与你无关。',
+        run: () => {
+          s.yearly.auctionDone = yr.auctionDay;
+          return { ok: true, msg: '此会未举牌' };
+        },
+      }]),
+    });
+  }
 
   /* 一、剧情 */
   const node = g.pendingNode();

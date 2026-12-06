@@ -4,6 +4,7 @@
 import {
   RESOURCES, RES_BY_KEY, FACILITIES, INSTITUTIONS, LAYERS, REGIONS,
   MISSION_TEMPLATES, TECHNIQUES, ENDINGS, RECRUIT, HEIR, ELDER, DAOHAO_MIN_STEP, AREAS, AREA_BY_KEY,
+  ACHIEVEMENTS, AMBITIONS, AMB_BY_KEY, BOND_KINDS, YEARLY,
 } from './config.js';
 import { STORY_BY_ID, STORY_NODES } from './story.js';
 import { Scene, BUILDINGS } from './scene.js';
@@ -36,6 +37,7 @@ const PANEL_META = {
   pending: ['待处理', '日常、重要、待决三级'],
   messages: ['消息中心', '全部事件，可一键已读'],
   autonomy: ['破天阁', '施政策略与自决记录'],
+  achieve: ['宗门成就', '三十日复核一次 · 达成即入簿'],
 };
 
 const GFX_KEY = 'potian.gfx';
@@ -88,6 +90,17 @@ export const UI = {
     document.getElementById('btnPending').addEventListener('click', () => this.setPanel('pending'));
     document.getElementById('btnMsg').addEventListener('click', () => this.setPanel('messages'));
     document.getElementById('btnRail').addEventListener('click', () => this.toggleRail());
+    /* 「更多」里收着低频入口：不删面板，只是不让它占首屏 */
+    const moreBtn = document.getElementById('btnRailMore');
+    if (moreBtn) {
+      moreBtn.addEventListener('click', () => {
+        const box = document.getElementById('railMore');
+        const open = box.hidden;
+        box.hidden = !open;
+        moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        moreBtn.querySelector('span').textContent = open ? '收起' : '更多';
+      });
+    }
     document.getElementById('railMask').addEventListener('click', () => this.closeRail());
     document.getElementById('btnTempleBack').addEventListener('click', () => this.backToScene());
     document.querySelectorAll('#templeTabs .tab').forEach((b) => {
@@ -346,7 +359,10 @@ export const UI = {
   renderTop() {
     const g = this.game; const s = g.save;
     const speed = s.sect.speed;
-    const sig = [s.sect.name, s.sect.founder, Math.floor(s.day / 360), fmt(g.renown), fmt(s.res.lingshi || 0), speed].join('|');
+    const L = g.econLedger ? g.econLedger() : null;
+    const ng = L ? L.net.liangshi : 0;
+    const sig = [s.sect.name, s.sect.founder, Math.floor(s.day / 360), fmt(g.renown), fmt(s.res.lingshi || 0),
+      Math.round(s.res.liangshi || 0), ng.toFixed(1), speed].join('|');
     if (sig === this._topSig) return;
     this._topSig = sig;
     document.getElementById('hSect').textContent = s.sect.name;
@@ -354,6 +370,27 @@ export const UI = {
     document.getElementById('hYear').textContent = Math.floor(s.day / 360) + 1;
     document.getElementById('hRenown').textContent = fmt(g.renown);
     document.getElementById('hStone').textContent = fmt(s.res.lingshi || 0);
+
+    /* 粮：唯一能让玩家输掉的资源，常驻顶栏，并给出净收支与断粮倒计时 */
+    const grain = document.getElementById('hGrain');
+    if (grain) {
+      grain.textContent = fmt(Math.round(s.res.liangshi || 0));
+      const nEl = document.getElementById('hGrainNet');
+      const up = ng >= 0;
+      if (nEl) {
+        nEl.textContent = (up ? '+' : '') + ng.toFixed(1);
+        nEl.className = 'net ' + (up ? 'up' : 'down');
+      }
+      const box = document.getElementById('stGrain');
+      const days = L ? L.grainDays : Infinity;
+      const warn = !up && days < 60;
+      if (box) {
+        box.classList.toggle('is-warn', warn);
+        box.title = up
+          ? `存粮 · 每日盈 ${ng.toFixed(1)}`
+          : `存粮 · 每日亏 ${(-ng).toFixed(1)}，约 ${days} 日见底`;
+      }
+    }
     document.querySelectorAll('#speedBox button').forEach((b) => b.classList.toggle('on', Number(b.dataset.speed) === speed));
   },
 
@@ -373,6 +410,7 @@ export const UI = {
       tasks: () => this.pTasks(), world: () => this.pWorld(), battle: () => this.pBattle(),
       rank: () => this.pRank(), chronicle: () => this.pChronicle(), settings: () => this.pSettings(),
       pending: () => this.pPending(), messages: () => this.pMessages(), autonomy: () => this.pAutonomy(),
+      achieve: () => this.pAchieve(),
     };
     /* 手指/鼠标还按在抽屉里时不重排，否则点击目标会被销毁，点了等于没点。
        但 onClick 内部发起的重排不受此限：那时点击已经派发完，
@@ -433,7 +471,7 @@ export const UI = {
   },
 
   isLive() {
-    return ['disciples', 'workshop', 'world', 'tasks', 'pending', 'messages', 'autonomy'].includes(this.panel);
+    return ['disciples', 'workshop', 'world', 'tasks', 'pending', 'messages', 'autonomy', 'achieve'].includes(this.panel);
   },
 
   /* ---------- 抽屉 ---------- */
@@ -633,6 +671,7 @@ export const UI = {
     const laws = p.laws || {};
     const autoN = (g.save.story.log || []).filter((l) => l.kind === 'auto').length;
     return `<div class="stack">
+      ${this.orgTabs('autonomy')}
       <div class="card">
         <div class="card-head"><div class="t"><h3>施政策略</h3><small>决定阁中如何自处</small></div></div>
         <div class="stance-grid">
@@ -885,7 +924,7 @@ export const UI = {
           <div class="rw-top"><b>亲自开山</b><span>按资质分流 · 一批一百至两百人</span></div>
           <p class="rec-desc">招一大批：先验根骨，达标者入正式，其余入杂役。不够一百人凑不成一批。</p>
           <div class="row" style="flex-wrap:wrap">
-            <label class="rec-num"><span>人数</span><input id="recruitBatchCount" data-keep="1" type="number" min="100" max="200" value="120" inputmode="numeric"></label>
+            <label class="rec-num"><span>人数</span><input id="recruitBatchCount" data-keep="1" type="number" min="10" max="200" value="60" inputmode="numeric"></label>
             <button class="btn sm gold" data-act="recruit" data-arg="batch">开山收徒</button>
           </div>
         </div>
@@ -1026,8 +1065,10 @@ export const UI = {
       <div class="disc-top">
         <span class="n">${esc(d.name)}</span>
         ${d.daohao ? `<span class="tag">${esc(d.daohao)}</span>` : ''}
+        ${d.legacy ? '<span class="pill mute">前代遗老</span>' : ''}
         ${d.named ? `<span class="pill gold">${esc(d.bgName)}</span>` : ''}
         ${typePill}
+        <span class="pill mute">${esc(g.ambOf(d).name)}</span>
         <span class="sp">${STATE_NAME[d.state] || ''}</span>
       </div>
       <div class="kv">
@@ -1098,6 +1139,15 @@ export const UI = {
     </div>`;
   },
 
+  /* 机构席位与破天阁是一件事的两面：一边是椅子，一边是权。
+     导航收了这一项，就在两个面板顶上互相给个入口，不必再占一格。 */
+  orgTabs(active) {
+    return `<div class="seg">
+      <button class="${active === 'org' ? 'on' : ''}" data-act="panel" data-arg="org">机构席位</button>
+      <button class="${active === 'autonomy' ? 'on' : ''}" data-act="panel" data-arg="autonomy">破天阁议事</button>
+    </div>`;
+  },
+
   pOrg() {
     const g = this.game; const s = g.save;
     const q = g.elderQuorum();
@@ -1126,6 +1176,7 @@ export const UI = {
 
     const heirs = g.formal().filter((d) => d.step === 9);
     return `<div class="stack">
+      ${this.orgTabs('org')}
       ${this.orderCard()}
       <div class="card tight"><p class="hint">第${g.maxStep() || 0}步为当前最高。弟子阁席位随山门层数开（今 ${g.seatCount('dizige')} 席），亲传、核心弟子皆可入，不足时内门降格任职；空缺由破天阁按阶梯自行补选，也可在此亲择。</p></div>
       ${q.ok ? '' : `<div class="card tight"><div class="spread"><div><b>阁中无人主事</b><div class="hint" style="margin:2px 0 0">宗务仍按旧档慢办（周期 ×${ELDER.idleMul}），不至积压。指一人入阁即可复常。</div></div><button class="btn sm primary" data-act="org:quorum">指派一人入阁</button></div></div>`}
@@ -1156,43 +1207,60 @@ export const UI = {
   /* ---------- 资源与工坊 ---------- */
   pWorkshop() {
     const g = this.game; const s = g.save;
-    const sv = g.servants().length;
+    const L = g.econLedger();
     const sm = g.stanceMul();
-    const gong = 1 + (s.fac.gongfang || 0) * 0.3;
-    const tian = 1 + (s.fac.lingtian || 0) * 0.28;
-    const prodMul = sm.prod * (g.law('curfew') ? 0.97 : 1) * (g.law('bounty') ? 0.98 : 1);
-    const rates = [
-      ['灵植', sv * 0.6 * tian], ['粮食', sv * 0.5 * tian], ['灵药', sv * 0.2 * tian],
-      ['丹药', sv * 0.11 * gong], ['灵石', sv * 0.34 * gong], ['炼器材料', sv * 0.07 * gong],
-    ];
+    /* 收支表只列真正有数的项，避免十一行里九行是 0 */
+    const keys = Object.keys(L.gross).filter((k) => L.gross[k] > 0.05 || (L.use[k] || 0) > 0.05);
+    keys.sort((x, y) => (L.net[y] || 0) - (L.net[x] || 0));
+    const sign = (v) => (v >= 0 ? '+' : '') + fmt(+v.toFixed(2));
+
     return `<div class="stack">
       <div class="card">
-        <div class="card-head"><div class="t"><h3>库房</h3><small>${sm.name}之政 · 产出 ×${prodMul.toFixed(2)}</small></div></div>
+        <div class="card-head"><div class="t"><h3>库房</h3><small>${sm.name}之政 · 产出 ×${L.prodMul.toFixed(2)}</small></div></div>
         <div class="res-grid">
-          ${RESOURCES.map((r) => `<div class="res"><div class="k">${r.name}</div><div class="v">${fmt(s.res[r.key] || 0)}</div><div class="d">${r.desc}</div></div>`).join('')}
+          ${RESOURCES.map((r) => {
+      const net = L.net[r.key] || 0;
+      const cls = net < -0.005 ? 'neg' : '';
+      return `<div class="res"><div class="k">${r.name}</div><div class="v">${fmt(s.res[r.key] || 0)}</div>
+            <div class="d fac-eco"><span class="${cls}">净 <b>${sign(net)}</b>/日</span></div></div>`;
+    }).join('')}
         </div>
       </div>
 
       <div class="card">
-        <div class="card-head"><div class="t"><h3>工坊产线</h3><small>每日产出</small></div></div>
+        <div class="card-head"><div class="t"><h3>每日收支</h3><small>产 / 耗 / 净</small></div></div>
         <div class="list">
-          ${rates.map(([k, v]) => `<div class="spread" style="padding:6px 0;border-bottom:1px dashed var(--line)"><span class="sub">${k}</span><b>+${fmt(v * prodMul)} / 日</b></div>`).join('')}
+          ${keys.map((k) => {
+      const net = L.net[k] || 0;
+      return `<div class="spread" style="padding:6px 0;border-bottom:1px dashed var(--line)">
+              <span class="sub">${RES_BY_KEY[k].name}</span>
+              <span class="fac-eco" style="margin:0">
+                <span>产 <b>${fmt(+L.gross[k].toFixed(2))}</b></span>
+                <span>耗 <b>${fmt(+(L.use[k] || 0).toFixed(2))}</b></span>
+                <span class="${net < 0 ? 'neg' : ''}">净 <b>${sign(net)}</b></span>
+              </span>
+            </div>`;
+    }).join('')}
         </div>
-        <p class="hint" style="margin-top:10px">在岗杂役 ${sv} 人；灵田 ${s.fac.lingtian || 0} 级，工坊 ${s.fac.gongfang || 0} 级。正式弟子不事生产。</p>
+        <p class="hint" style="margin-top:10px">
+          在岗杂役 ${L.sv} 人、执事 ${L.st} 人；灵田 ${s.fac.lingtian || 0} 级，工坊 ${s.fac.gongfang || 0} 级。正式弟子不事生产。<br>
+          灵石另有固定支出：月钱 ${L.wage.toFixed(1)}／日、阵法守备维护 ${L.maint.toFixed(1)}／日、亲传俸禄 ${L.stipend.toFixed(1)}／日。
+        </p>
       </div>
 
       <div class="card">
-        <div class="card-head"><div class="t"><h3>营建</h3><small>消耗资源提升基建</small></div></div>
+        <div class="card-head"><div class="t"><h3>营建</h3><small>材料当场入库，工程按工期走</small></div></div>
         <div class="list">
           ${FACILITIES.map((f) => {
       const lv = s.fac[f.key] || 0;
       const cost = g.buildCost(f.key);
-      const can = lv < f.maxLv && Object.entries(cost).every(([k, v]) => (s.res[k] || 0) >= v);
+      const busy = g.orderOf ? g.orderOf('build', f.key) : null;
+      const can = lv < f.maxLv && !busy && Object.entries(cost).every(([k, v]) => (s.res[k] || 0) >= v);
       return `<div class="item">
               <div class="main"><div class="name">${f.name} <span class="pill mute">Lv.${lv}/${f.maxLv}</span></div>
               <div class="meta">${f.desc}</div>
               <div class="meta">${Object.entries(cost).map(([k, v]) => `${RES_BY_KEY[k].name} ${v}`).join(' · ')}</div></div>
-              <div class="act"><button class="btn sm ${can ? 'primary' : ''}" data-act="build" data-arg="${f.key}" ${lv >= f.maxLv ? 'disabled' : ''}>${lv >= f.maxLv ? '已满' : '营建'}</button></div>
+              <div class="act"><button class="btn sm ${can ? 'primary' : ''}" data-act="build" data-arg="${f.key}" ${lv >= f.maxLv || busy ? 'disabled' : ''}>${lv >= f.maxLv ? '已满' : busy ? `在办 ${Math.max(0, busy.dueDay - s.day)}日` : '营建'}</button></div>
             </div>`;
     }).join('')}
         </div>
@@ -1260,6 +1328,29 @@ export const UI = {
             <div class="meta">${l.desc}</div></div></div>`;
     }).join('')}
         </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="t"><h3>可远行之处</h3><small>共 ${REGIONS.length} 处 · 出发在「任务派遣」</small></div>
+          <button class="btn sm ghost" data-act="panel" data-arg="tasks">去派遣</button>
+        </div>
+        <div class="list">
+          ${REGIONS.map((r) => {
+      const layerOk = (s.layers || 1) >= r.lv;
+      const stepOk = (g.maxStep() || 1) >= r.need;
+      const open = layerOk && stepOk;
+      return `<div class="item" style="${open ? '' : 'opacity:.5'}"><div class="main">
+        <div class="name">${r.name}
+          <span class="pill ${r.risk > 0.2 ? '' : 'jade'}">风险 ${Math.round(r.risk * 100)}%</span>
+          ${layerOk ? '' : `<span class="pill mute">需第 ${r.lv} 层</span>`}
+          ${stepOk ? '' : `<span class="pill mute">需第 ${r.need} 步</span>`}
+        </div>
+        <div class="meta"><span>${r.desc}</span><span>${r.days} 日往返</span></div>
+      </div></div>`;
+    }).join('')}
+        </div>
+        <p class="hint" style="margin-top:6px">近处收益薄而稳，远处厚而险。走一趟要人、要日子，回来的未必是原班人马。</p>
       </div>
 
       <div class="card">
@@ -1344,7 +1435,84 @@ export const UI = {
   },
 
   /* ---------- 宗门史 ---------- */
+  /* ---------- 宗门成就 ----------
+   * 隐藏轨道摆到台面上：不是任务清单，是"这座宗门做过什么"。
+   * 同时把志向分布与关系网摊开 —— 这两样是长线内容的骨头。
+   */
+  pAchieve() {
+    const g = this.game;
+    const s = g.save;
+    const got = new Set(s.ach || []);
+    const n = ACHIEVEMENTS.filter((a) => got.has(a.key)).length;
+    const tot = ACHIEVEMENTS.length;
+    const ambStat = g._ambStats();
+    const ambChips = AMBITIONS.map((a) => {
+      const c = ambStat[a.key] || 0;
+      return `<span class="amb-chip${c ? '' : ' off'}">${esc(a.name)} <b>${c}</b></span>`;
+    }).join('');
+    const relN = g.bondCount();
+    const lovers = g.bondCount('daolv');
+    const rivals = g.bondCount('choudi');
+    const yr = s.yearly || {};
+    const asmInt = YEARLY.assembly.interval;
+    const aucInt = YEARLY.auction.interval;
+    const nextAsm = (Math.floor(s.day / asmInt) + 1) * asmInt;
+    const nextAuc = (Math.floor(s.day / aucInt) + 1) * aucInt;
+    const years = Math.floor(s.day / 360);
+
+    const grid = `<div class="ach-grid">
+      ${ACHIEVEMENTS.map((a) => `<div class="ach${got.has(a.key) ? ' on' : ''}">
+        <div class="an">${esc(a.name)}</div>
+        <div class="ad">${esc(a.desc)}</div>
+        <span class="pill ${got.has(a.key) ? 'gold' : 'mute'}">${got.has(a.key) ? '已录' : '未成'}</span>
+      </div>`).join('')}
+    </div>`;
+
+    return `<div class="stack">
+      <div class="card">
+        <div class="card-head">
+          <div class="t"><h3>宗门成就</h3><small>开宗第 ${years + 1} 年 · 三十日复核一次，只增不减</small></div>
+          <span class="pill gold">${n} / ${tot}</span>
+        </div>
+        <div class="bar big"><i style="width:${Math.round((n / tot) * 100)}%"></i></div>
+        <p class="hint" style="margin-top:8px">不挂在任务里，也不催。做成了，宗门史里就多一条。</p>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="t"><h3>心之所向</h3><small>弟子入门时定的去处 · 影响修炼快慢与产线</small></div>
+          <span class="pill jade">${g.formal().length} 名正式弟子</span>
+        </div>
+        <div class="amb-row">${ambChips}</div>
+        <div class="kv" style="margin-top:8px">
+          <span>宗门关系 <b>${relN}</b> 条</span>
+          <span>道侣 <b>${lovers}</b> 对</span>
+          <span>仇敌 <b>${rivals}</b> 对</span>
+          <span>教习带动 <b>+${Math.round((ambStat._jiaoMul - 1) * 100)}%</b></span>
+          <span>掌事提效 <b>+${Math.round((ambStat._zhangMul - 1) * 100)}%</b></span>
+        </div>
+        <p class="hint" style="margin-top:6px">一千人里结出几十对道侣、几对仇敌，是正常的。全宗都和睦，才不像人间。</p>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="t"><h3>年例</h3><small>时间得有刻度，日子才不只是一串数字</small></div>
+          <span class="pill ${yr.bestRank === '首座' ? 'gold' : 'jade'}">${yr.bestRank ? '上届论道 · ' + esc(yr.bestRank) : '尚未赴会'}</span>
+        </div>
+        <div class="kv">
+          <span>论道大会 · 还有 <b>${Math.max(0, nextAsm - s.day)}</b> 日</span>
+          <span>上届第 <b>${Math.floor((yr.assemblyLast || 0) / asmInt)}</b> 届</span>
+          <span>拍卖会 · 还有 <b>${Math.max(0, nextAuc - s.day)}</b> 日</span>
+        </div>
+        <p class="hint" style="margin-top:6px">论道大会以弟子修为与战力定座次，名次换声望；拍卖会两年一开，只在开槌后三十日内有效，过期不候。</p>
+      </div>
+
+      ${grid}
+    </div>`;
+  },
+
   pChronicle() {
+
     const s = this.game.save;
     const kindName = { auto: '自决', memorial: '批复', story: '剧情', event: '异动' };
     return `<div class="stack">
@@ -1565,7 +1733,7 @@ export const UI = {
           return v || dflt;
         };
         const count = arg === 'batch'
-          ? (Number(val('recruitBatchCount', '120')) || 120)
+          ? (Number(val('recruitBatchCount', '60')) || 60)
           : (Number(val('recruitCount', '1')) || 1);
         this.helpers.recruit({
           kind: arg,
@@ -1763,6 +1931,14 @@ export const UI = {
     const need = g.need(d);
     const lifeLeft = Math.max(0, d.life - d.age);
     const techList = TECHNIQUES.filter((t) => t.door <= d.realm);
+    const amb = g.ambOf(d);
+    const bonds = g.bondsOf(d);
+    const bondHtml = bonds.length
+      ? bonds.slice(0, 14).map((b) => {
+        const kd = BOND_KINDS[b.k] || BOND_KINDS.tongpi;
+        return `<span class="rel-chip k-${b.k}" title="${esc(kd.desc)}">${kd.name} · ${esc(b.d.name)} <i>${Math.round(b.v)}</i></span>`;
+      }).join('')
+      : '<span class="hint">尚无往来。宗内人情靠时间与事养出来。</span>';
     const body = `
       <div class="detail-grid">
         <div class="fieldset"><h4>基本信息</h4>
@@ -1799,6 +1975,12 @@ export const UI = {
         </div>
       </div>
 
+      <div class="fieldset" style="margin-top:12px"><h4>志向与宗内关系</h4>
+        <p class="sub-line"><b>${esc(amb.name)}</b> — ${esc(amb.desc)}</p>
+        <div class="rel-wrap">${bondHtml}</div>
+        <p class="hint" style="margin-top:6px">道侣同修更快；仇敌对坐久了，彼此心魔都涨。关系会在宗门史里留下痕迹。</p>
+      </div>
+
       <div class="fieldset" style="margin-top:12px"><h4>装配功法</h4>
         <div class="row" style="flex-wrap:wrap">
           ${techList.map((t) => `<button class="btn sm ${d.tech === t.key ? 'primary' : ''}" data-tech="${t.key}">${t.name}（${t.grade}品）</button>`).join('')}
@@ -1807,7 +1989,11 @@ export const UI = {
       </div>
 
       <div class="fieldset" style="margin-top:12px"><h4>履历</h4>
-        <p class="hint">入门于开宗第 ${Math.floor(d.joinedDay / 360) + 1} 年；晋升 ${d.step || 0} 步；三晋四已考 ${d.tries3} 次${d.passed4 ? '（已通过）' : ''}；余寿 ${lifeLeft.toFixed(1)} 年。</p>
+        <p class="hint">入门于开宗第 ${Math.floor(d.joinedDay / 360) + 1} 年；晋升 ${d.step || 0} 步；三晋四已考 ${d.tries3} 次${d.passed4 ? '（已通过）' : ''}；余寿 ${lifeLeft.toFixed(1)} 年。此人心在${esc(amb.name)}，日增 ${fmt(g.gainPerDay(d))}。</p>
+        <div class="hist">${(d.history || []).slice().reverse().map((h) => `<div class="hist-row">
+          <span class="hd">${Math.floor(h.day / 360) + 1}年${h.day % 360}日</span>
+          <span class="ht">${esc(h.t)}</span>
+        </div>`).join('') || '<p class="hint">尚无记事。</p>'}</div>
       </div>`;
 
     this.modal({

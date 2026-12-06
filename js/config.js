@@ -47,6 +47,56 @@ export const OFFLINE_CAP_DAYS = 2400;
 /* 一年多少日：UI 用得到，别再各处硬写 360 */
 export const DAYS_PER_YEAR = 360;
 
+/* ---------- 日常收支 ----------
+ *
+ * 旧账：杂役日食 0.5 石粮、人均口粮 0.16 石，八名杂役养四十六口人，
+ * 开局第一天就是负现金流，第 450 天粮仓见底 —— 玩家还没看懂界面就先输了。
+ * 现在把产粮拉到 0.9、口粮压到 0.12，开局净粮为正；
+ * 压力改由山门大开后的人数增长与营建开支承担，而不是一开始就断粮。
+ *
+ * 灵石固定项从 2 提到 8：这不是「让游戏变简单」，而是让前十秒就能动工。
+ * 一级灵田 150 灵石，原先要攒 75 天，等于玩家开局什么都做不了。
+ */
+export const ECON = {
+  yieldServantGrain: 0.9,   // 每名杂役每日产粮
+  yieldServantHerb: 0.6,    // 每名杂役每日产灵植
+  grainPerHead: 0.12,       // 每名弟子（含杂役）每日口粮
+  baseLingshi: 8,           // 灵石固定项（地租、山门香火）
+  startGrain: 1200,         // 开局存粮
+  /* 持续支出：这三笔让「攒够了钱」不会变成「没地方花」 */
+  wage: 0.02,               // 每名正式弟子每日月钱
+  wagePerStep: 0.008,       // 每高一 step 再加
+  upkeepPerLv: { juling: 0.6, xunshan: 0.25, zangjing: 0.3 }, // 阵法与守备维护
+};
+
+/* ---------- 建筑成本 ----------
+ * 旧账线性增长（150 × 等级），第 5 年「什么都买完了」。
+ * 改成 150 × 1.55^(等级-1)：前期买得起，后期永远差一点。
+ */
+export const BUILD = {
+  costMul: 1.55,      // 灵石每级乘数
+  matMul: 1.45,       // 辅材每级乘数
+};
+
+/* ---------- 三晋四 · 宗内选拔 ----------
+ * 旧的选拔是一堵死墙：界面报备「阁中已排期」，引擎里 _autoBreak 对第三步直接返回，
+ * 失败三次的人被永久剔除。玩家看到的是「阁中已办」，实际没人办 —— 这是最伤信任的一处。
+ * 现在交给阁中每 90 日自动开一轮，失败三次者转任执事，不再永久失去资格。
+ */
+/* ---------- 随机异动 ----------
+ * 旧值每 40 日一次，1 倍速下平均 6.7 秒一个，玩家来不及反应就过去了。
+ * 现在 90~120 日一次，且只进待处理队列 —— 不弹窗、不夺走当前操作。
+ */
+export const EVENT = { gapMin: 90, gapMax: 120, expireDays: 45 };
+
+export const EXAM = {
+  interval: 90,       // 每 90 日一轮
+  danyaoPerHead: 0.6, // 每人耗丹药
+  passRate: 0.4,      // 名次前四成可过
+  luck: 0.92,         // 名次内仍要过的一道运气
+  maxTries: 3,        // 三次落选即转任执事
+};
+
 /* ---------- 二十阶境界 ---------- */
 export const REALMS = [
   { i: 1, name: '引气入体', need: 120, life: 20, atk: 6 },
@@ -115,6 +165,21 @@ export const TECHNIQUES = [
   { key: 'di_taixu', name: '太虚剑典', grade: '地', cult: 1.55, break_: 0.08, calm: 0.15, atk: 0.2, door: 10 },
   { key: 'di_zhenmo', name: '镇魔真解', grade: '地', cult: 1.4, break_: 0.1, calm: 0.45, atk: 0.08, door: 10 },
   { key: 'tian_daoyin', name: '道印残篇', grade: '天', cult: 1.9, break_: 0.18, calm: 0.25, atk: 0.25, door: 13 },
+
+  /* —— V1.8 补足：每一档都该有"走另一条路"的选择 ——
+   * 同一品级里，要么快、要么稳、要么能打。三样俱全的没有。 */
+  { key: 'fan_tuna', name: '吐纳诀', grade: '凡', cult: 0.92, break_: 0, calm: 0.22, atk: 0, door: 1 },
+  { key: 'ling_yanglei', name: '引雷诀', grade: '灵', cult: 0.92, break_: 0, calm: 0, atk: 0.18, door: 1 },
+  { key: 'ling_muling', name: '木灵养元功', grade: '灵', cult: 1.0, break_: 0.01, calm: 0.5, atk: 0, door: 1 },
+  { key: 'xuan_xuanshui', name: '玄水诀', grade: '玄', cult: 1.24, break_: 0.04, calm: 0.35, atk: 0, door: 5 },
+  { key: 'xuan_fentian', name: '焚天录', grade: '玄', cult: 1.14, break_: 0, calm: 0, atk: 0.22, door: 5 },
+  { key: 'xuan_yuqing', name: '玉清心经', grade: '玄', cult: 1.18, break_: 0.06, calm: 0.6, atk: 0, door: 6 },
+  { key: 'xuan_jinshen', name: '金身诀', grade: '玄', cult: 1.1, break_: 0.1, calm: 0.1, atk: 0.12, door: 7 },
+  { key: 'di_wanjian', name: '万剑归宗', grade: '地', cult: 1.42, break_: 0.02, calm: 0, atk: 0.35, door: 10 },
+  { key: 'di_wangqing', name: '太上忘情篇', grade: '地', cult: 1.38, break_: 0.14, calm: 0.75, atk: 0, door: 10 },
+  { key: 'di_youming', name: '幽冥引', grade: '地', cult: 1.52, break_: 0.06, calm: -0.25, atk: 0.26, door: 11 },
+  { key: 'tian_hundun', name: '混沌道体', grade: '天', cult: 1.78, break_: 0.24, calm: 0.35, atk: 0.1, door: 13 },
+  { key: 'tian_jiuxiao', name: '九霄雷法', grade: '天', cult: 1.7, break_: 0.1, calm: 0, atk: 0.5, door: 15 },
 ];
 export const TECH_BY_KEY = Object.fromEntries(TECHNIQUES.map((t) => [t.key, t]));
 
@@ -135,12 +200,17 @@ export const RESOURCES = [
 export const RES_BY_KEY = Object.fromEntries(RESOURCES.map((r) => [r.key, r]));
 
 /* ---------- 建筑 ---------- */
+/* 成本按等级指数增长：cost(lv) 里 lv 是「要升到的那一级」，从 1 起算 */
+const bcost = (base, mat, matKey) => (lv) => ({
+  lingshi: Math.round(base * Math.pow(BUILD.costMul, lv - 1)),
+  [matKey]: Math.round(mat * Math.pow(BUILD.matMul, lv - 1)),
+});
 export const FACILITIES = [
-  { key: 'lingtian', name: '灵田', desc: '产出灵植，提升灵气浓度', maxLv: 10, cost: (lv) => ({ lingshi: 150 * lv, kuangshi: 40 * lv }) },
-  { key: 'gongfang', name: '工坊', desc: '炼丹、炼器、制符三线生产', maxLv: 10, cost: (lv) => ({ lingshi: 200 * lv, qicai: 30 * lv }) },
-  { key: 'juling', name: '聚灵阵', desc: '全宗修炼速度增益', maxLv: 10, cost: (lv) => ({ lingshi: 260 * lv, zhenfa: 40 * lv }) },
-  { key: 'xunshan', name: '巡山队', desc: '预警兽潮与入侵，降低损失', maxLv: 5, cost: (lv) => ({ lingshi: 160 * lv, fulu: 30 * lv }) },
-  { key: 'zangjing', name: '藏经阁', desc: '解锁更高品级功法，提升突破成功率', maxLv: 6, cost: (lv) => ({ lingshi: 320 * lv, qizhen: lv }) },
+  { key: 'lingtian', name: '灵田', desc: '产出灵植与粮食，提升灵气浓度', maxLv: 10, cost: bcost(150, 40, 'kuangshi') },
+  { key: 'gongfang', name: '工坊', desc: '炼丹、炼器、制符三线生产', maxLv: 10, cost: bcost(200, 30, 'qicai') },
+  { key: 'juling', name: '聚灵阵', desc: '全宗修炼速度增益，每日需灵石维持', maxLv: 10, cost: bcost(260, 40, 'zhenfa') },
+  { key: 'xunshan', name: '巡山队', desc: '预警兽潮与入侵，降低损失', maxLv: 5, cost: bcost(160, 30, 'fulu') },
+  { key: 'zangjing', name: '藏经阁', desc: '解锁更高品级功法，提升突破成功率', maxLv: 6, cost: bcost(320, 1, 'qizhen') },
 ];
 
 /* ---------- 机构与席位 ---------- */
@@ -171,6 +241,16 @@ export const REGIONS = [
   { key: 'duanmai', name: '断脉矿洞', lv: 2, days: 10, risk: 0.1, need: 4, res: { kuangshi: [120, 240], zhenfa: [20, 60] }, desc: '灵脉断裂处，残气仍在流动' },
   { key: 'guzhan', name: '古战场深处', lv: 3, days: 16, risk: 0.18, need: 5, res: { qicai: [60, 140], yaoshou: [30, 80], qizhen: [0, 1] }, desc: '尸骨与断剑埋了厚厚一层' },
   { key: 'guiyuan', name: '无归渊', lv: 5, days: 26, risk: 0.28, need: 8, res: { qicai: [200, 380], qizhen: [1, 3], yaoshou: [120, 260] }, desc: '风从裂口吹出，带着铁锈味' },
+
+  /* —— V1.8：把"去哪"变成一道要权衡的题 ——
+   * 近处收益薄而稳，远处厚而险，每一段都要有人够得着。 */
+  { key: 'bailu', name: '白露涧', lv: 2, days: 8, risk: 0.08, need: 3, res: { lingyao: [40, 90], lingzhi: [80, 160] }, desc: '涧水终年不冻，两岸长满药草' },
+  { key: 'tiebi', name: '铁壁关', lv: 3, days: 12, risk: 0.14, need: 5, res: { kuangshi: [260, 420], qicai: [40, 90] }, desc: '前朝关隘，石墙里还嵌着断箭' },
+  { key: 'chenzhong', name: '沉钟谷', lv: 4, days: 14, risk: 0.16, need: 6, res: { fulu: [60, 120], zhenfa: [30, 70] }, desc: '谷底有口倒扣的钟，敲不响' },
+  { key: 'yunmeng', name: '云梦泽', lv: 4, days: 15, risk: 0.12, need: 6, res: { lingyao: [120, 220], qizhen: [0, 1] }, desc: '水汽太重，走三步就看不见同伴' },
+  { key: 'jiuqu', name: '九曲洞天', lv: 6, days: 22, risk: 0.22, need: 8, res: { qizhen: [1, 2], qicai: [180, 320] }, desc: '九个洞口，只有一个是通的' },
+  { key: 'luoxing', name: '落星海', lv: 7, days: 30, risk: 0.3, need: 10, res: { yaoshou: [260, 480], qizhen: [1, 3] }, desc: '沙里埋着烧黑的星屑，踩上去发烫' },
+  { key: 'duanmai_yuan', name: '断脉源头', lv: 8, days: 34, risk: 0.34, need: 11, res: { zhenfa: [120, 240], qizhen: [2, 4] }, desc: '灵脉从这里断的。风里全是碎掉的灵气' },
 ];
 
 /* ---------- 任务模板 ---------- */
@@ -181,6 +261,20 @@ export const MISSION_TEMPLATES = [
   { key: 'm4', name: '清剿妖兽', lv: 3, days: 8, need: 3, reward: { yaoshou: [60, 120], gongxian: 14 }, desc: '山脚有开了灵智的畜生伤人' },
   { key: 'm5', name: '镇守要道', lv: 4, days: 12, need: 4, reward: { lingshi: [200, 340], gongxian: 22 }, desc: '外门弟子才接得下的活' },
   { key: 'm6', name: '秘境引路', lv: 6, days: 18, need: 6, reward: { qizhen: [1, 2], qicai: [80, 160], gongxian: 36 }, desc: '替商盟带路，抽成不薄' },
+
+  /* —— V1.8：山门接的活也该有高低远近，不该六年只跑那六趟 —— */
+  { key: 'm7', name: '采药', lv: 1, days: 2, need: 1, reward: { lingyao: [30, 60], gongxian: 3 }, desc: '照着图谱上山，认得的才采' },
+  { key: 'm8', name: '修渠', lv: 1, days: 5, need: 2, reward: { liangshi: [90, 160], gongxian: 5 }, desc: '把灵田的引水渠重新砌一遍' },
+  { key: 'm9', name: '守夜', lv: 2, days: 3, need: 1, reward: { lingshi: [40, 80], gongxian: 4 }, desc: '山门外的火把要有人看着' },
+  { key: 'm10', name: '送信', lv: 2, days: 4, need: 1, reward: { lingshi: [70, 120], gongxian: 6 }, desc: '一封要亲手交到落雁城的信' },
+  { key: 'm11', name: '押镖', lv: 3, days: 9, need: 3, reward: { lingshi: [220, 380], gongxian: 16 }, desc: '商盟的货，走的是最险的那条路' },
+  { key: 'm12', name: '驱邪', lv: 3, days: 7, need: 3, reward: { fulu: [40, 80], gongxian: 14, renown: 4 }, desc: '村里说夜里有人敲门，开门没人' },
+  { key: 'm13', name: '布阵', lv: 4, days: 10, need: 4, reward: { zhenfa: [60, 110], gongxian: 20 }, desc: '替别家宗门外围补一道阵' },
+  { key: 'm14', name: '论道', lv: 5, days: 8, need: 2, reward: { lingshi: [180, 320], gongxian: 24, renown: 8 }, desc: '替宗门去赴一场小会，说话要有分寸' },
+  { key: 'm15', name: '斩妖', lv: 5, days: 13, need: 4, reward: { yaoshou: [180, 320], gongxian: 28 }, desc: '一头开了灵智的畜生，占了一条道' },
+  { key: 'm16', name: '寻脉', lv: 6, days: 20, need: 5, reward: { kuangshi: [300, 520], zhenfa: [40, 90], gongxian: 34 }, desc: '顺着断脉往北摸，看能不能接上一段' },
+  { key: 'm17', name: '镇守', lv: 7, days: 24, need: 6, reward: { lingshi: [600, 1000], gongxian: 46, renown: 10 }, desc: '替商盟守一处货栈，一守三个月' },
+  { key: 'm18', name: '访旧', lv: 7, days: 21, need: 3, reward: { qizhen: [1, 2], gongxian: 42 }, desc: '去某处废墟找一个故人的下落' },
 ];
 
 /* ---------- 外部势力 ---------- */
@@ -197,57 +291,11 @@ export const ENDINGS = {
   qinzhuan: { name: '亲传承道', text: '你把选择交给了亲传弟子。他沉默了很久，然后接过了道印。此后的路，由他走。' },
 };
 
-/* ---------- 随机事件池 ---------- */
-export const RANDOM_EVENTS = [
-  {
-    key: 'talent', name: '天才投奔', weight: 6, tone: 1,
-    text: '一个十二三岁的孩子独自走到山门外，说家里没人了，问这里收不收。你探他灵根，澄澈得不像是这个年月该有的东西。',
-    options: [
-      { label: '收入内门，倾力培养', effect: { addDisciple: 'genius', renown: 10 }, result: '孩子跪下磕了三个头。此后的许多年，他会记得这一天。' },
-      { label: '先入杂役，看心性', effect: { addDisciple: 'servant', fortune: 3 }, result: '他没有多问，挑起了水桶。' },
-    ],
-  },
-  {
-    key: 'raid', name: '妖兽围山', weight: 5, tone: -1, minStage: 1,
-    text: '夜里山门外有影子在动。巡山队报：约莫三十余头，没有开灵智的领头的，只是饿。',
-    options: [
-      { label: '出山驱赶', effect: { res: { yaoshou: 40 }, hurt: 2 }, result: '弟子伤了两个，兽群散了，留下一地皮毛。' },
-      { label: '闭门不出，任其自去', effect: { res: { lingzhi: -60 }, fortune: -2 }, result: '灵田被啃去大半，但没人受伤。' },
-    ],
-  },
-  {
-    key: 'price', name: '灵材涨价', weight: 4, tone: 0,
-    text: '商盟的人带来口信：北边打起来了，炼器材料要涨三成，问宗门要不要先囤一批。',
-    options: [
-      { label: '囤一批', effect: { res: { lingshi: -300, qicai: 200 } }, result: '库房堆满了矿石，账上空了一块。' },
-      { label: '不囤', effect: {}, result: '你算了算，还是省着点用。' },
-    ],
-  },
-  {
-    key: 'betray', name: '弟子叛逃', weight: 3, tone: -1, minStage: 2,
-    text: '一个外门弟子不见了，带走了一炉丹药和两个杂役。留下的话只有一句：这里太慢了。',
-    options: [
-      { label: '追回', effect: { res: { danyao: -20 }, loyaltyAll: 5 }, result: '人追回来了，丹药没了。宗内议论了半个月。' },
-      { label: '不追，立规', effect: { fortune: -3, renown: 5 }, result: '你把门规刻在石上。走的人不可惜。' },
-    ],
-  },
-  {
-    key: 'relic', name: '废墟现世', weight: 3, tone: 1, minStage: 2,
-    text: '落雁原西边塌了一片地，露出半截石阶。有人说是前代剑修的洞府。',
-    options: [
-      { label: '立刻派人下去', effect: { res: { qizhen: 1, qicai: 120 }, hurt: 1 }, result: '带回一块残玉，也带回一个伤者。' },
-      { label: '封起来，慢慢探', effect: { res: { kuangshi: 100 } }, result: '稳妥，但错过了最好的东西。' },
-    ],
-  },
-  {
-    key: 'plague', name: '疫病入城', weight: 3, tone: -1, minStage: 2,
-    text: '落雁城开始往外烧尸体，风向朝着山门。城主没派人来——他知道宗门也缺药。',
-    options: [
-      { label: '送药过去', effect: { res: { danyao: -120 }, fortune: 8, renown: 12 }, result: '城里为你立了长生牌位。宗门的丹药见了底。' },
-      { label: '闭山门', effect: { fortune: -6 }, result: '山门关了两个月，没人染病，也没人上门。' },
-    ],
-  },
-];
+/* ---------- 随机事件池 ----------
+ * V1.8 起迁至 content.js：内容会长，规则会改，混在一处改文案要读两千行逻辑。
+ * 这里保留同名导出，老引用不必改。
+ */
+export { RANDOM_EVENTS, ACHIEVEMENTS, AMBITIONS, AMB_BY_KEY, BOND_KINDS, YEARLY } from './content.js';
 
 /* ---------- 功法残页与典籍（藏经阁抽取） ---------- */
 export const TECH_POOL_BY_GRADE = TECHNIQUES.reduce((acc, t) => {
@@ -285,9 +333,11 @@ export const RECRUIT = {
      为什么默认不收：一百人一批，若按人收入门费，两批就能把粮仓抽干，
      扩张反而被自己的收费卡死。供养压力放在每日口粮上更自然。 */
   batch: {
-    interval: 720,        // 每两年一次
-    min: 100,
-    max: 200,             // 硬边界，声望只影响落在区间里的位置
+    /* 山门大开：每 900 日（两年半）一次，60~100 人。
+       旧值 720 日 100~200 人，会让宗门在被玩家记住之前就变成一张表格。 */
+    interval: 900,
+    min: 60,
+    max: 100,             // 硬边界，声望只影响落在区间里的位置
     /* 主判据：根骨 mul ≥ 此值入正式，其余入杂役（三灵根 1.0 及以上） */
     formalRootMul: 1.0,
     /* 两端夹逼：同批总会出现"一个达标的都没有"或"过半达标"的极端，
@@ -372,6 +422,7 @@ export const ELDER = {
 export const AREAS = [
   { key: 'seat', name: '补缺', log: '破天阁·补缺', desc: '席位空缺时由阁议推举' },
   { key: 'recruit', name: '招揽', log: '破天阁·招揽', desc: '杂役不足时自行招收' },
+  { key: 'exam', name: '选拔', log: '破天阁·选拔', desc: '第三步弟子每季开考一次，落选者留级再考' },
   { key: 'heal', name: '疗养', log: '破天阁·疗养', desc: '伤者康复后归队' },
   { key: 'assign', name: '分派', log: '破天阁·分派', desc: '闲置弟子按例接任务' },
   { key: 'build', name: '营建', log: '破天阁·营建', desc: '库房有余时排期营建' },

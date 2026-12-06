@@ -6,7 +6,9 @@ import {
   TECHNIQUES, TECH_BY_KEY, RESOURCES, RES_BY_KEY, FACILITIES, INSTITUTIONS, LAYERS,
   REGIONS, MISSION_TEMPLATES, RANDOM_EVENTS, ENDINGS, FACTIONS, SURNAMES, GIVEN_1, GIVEN_2,
   NAMED_BACKGROUNDS, OFFLINE_CAP_DAYS, RECRUIT, HEIR, ELDER, AREAS, AREA_BY_KEY,
-  DAOHAO_HEAD, DAOHAO_BODY, DAOHAO_TAIL, DAOHAO_MIN_STEP, ORDERS } from './config.js';
+  DAOHAO_HEAD, DAOHAO_BODY, DAOHAO_TAIL, DAOHAO_MIN_STEP, ORDERS,
+  ECON, BUILD, EXAM, EVENT,
+  AMBITIONS, AMB_BY_KEY, BOND_KINDS, ACHIEVEMENTS, YEARLY } from './config.js';
 import { STORY_NODES, STORY_BY_ID } from './story.js';
 
 /* ---------- 小工具 ---------- */
@@ -83,7 +85,11 @@ function makeDisciple(kind, opts = {}) {
     gongxian: 0,
     tries3: 0,
     passed4: false,
+    /* V1.8：志向与宗内关系。rel 存 { [id]: { v, k, day } } */
     rel: {},
+    ambition: opts.ambition || weighted(AMBITIONS).key,
+    loveBonus: 0,
+    rivalMal: 0,
     history: [],
     joinedDay: 0,
   };
@@ -131,7 +137,7 @@ export class Game {
       revision: 1,
       day: 0,
       sect: { name: sectName, founder: founderName, renown: 0, fortune: 0, stage: 1, speed: 1 },
-      res: Object.assign(emptyRes(), { lingshi: 800, liangshi: 600, lingzhi: 120, lingyao: 60, danyao: 40, qicai: 40, fulu: 20, zhenfa: 10, yaoshou: 0, kuangshi: 60, qizhen: 1 }),
+      res: Object.assign(emptyRes(), { lingshi: 800, liangshi: ECON.startGrain, lingzhi: 120, lingyao: 60, danyao: 40, qicai: 40, fulu: 20, zhenfa: 10, yaoshou: 0, kuangshi: 60, qizhen: 1 }),
       fac: { lingtian: 1, gongfang: 0, juling: 0, xunshan: 0, zangjing: 0 },
       layers: 1,
       disciples: [],
@@ -142,7 +148,10 @@ export class Game {
       relations: { tianshu: 0, xuanyin: 0, shangmeng: 0 },
       battle: { atk: [], def: [], reports: [], lastChallenge: -999 },
       flags: {},
-      stats: { recruited: 0, broke: 0, wins: 0, losses: 0, peakStep: 1 },
+      stats: { recruited: 0, broke: 0, wins: 0, losses: 0, peakStep: 1, promoted: 0, beasts: 0 },
+      /* V1.8：成就簿；年例刻度（论道大会 / 拍卖会） */
+      ach: [],
+      yearly: { assemblyLast: 0, auctionLast: 0, auctionDay: 0, bestRank: null },
       settings: { autoBreak: true, autoRecruit: true, sound: false, recruitFee: false, heirStipend: true },
       /* V1.4：破天阁施政策略（宽纵 / 均衡 / 严苛）与自决范围 */
       policy: {
@@ -159,7 +168,34 @@ export class Game {
     };
     const g = new Game(save);
     g.seedDisciples();
+    g._openingScene();
     return g;
+  }
+
+  /* ---------- 开局叙事 ----------
+   * 原文案说"开宗立派"，可存档里一上来就是四十六人、两名第八步、两席阁老 ——
+   * 玩家点"开宗"，接手的却是一座已经运转多年的宗门，这是文案与系统的互相拆台。
+   * 两条路里选一条说得通的：新宗只有三五人（玩家要的"各层级都有一点"就满足不了），
+   * 或者承认这是第二代 —— 你继承的是前任祖师的摊子，第八步是前代遗老。
+   * 取后者：既保住了开局建制的完整，也给了"第八步顶在天花板上"一个说法。
+   */
+  _openingScene() {
+    const s = this.save;
+    s.sect.gen = 2;
+    const old = this.formal().filter((d) => d.step >= 7);
+    for (const d of old) {
+      d.legacy = true;
+      d.age = Math.max(d.age, 90);
+      d.loyalty = clamp(d.loyalty + 8, 0, 100);
+    }
+    s.story = s.story || { done: [], pending: [], log: [] };
+    s.story.log.unshift({
+      kind: 'story', title: '接掌', label: '继任',
+      result: '前任祖师坐化于问天台，道印落在你手里。阁中还在按旧例点卯，'
+        + `两位第八步的老弟子守在殿外 —— 他们是前代的人，先帝的臣。`,
+      day: 0, by: '祖师',
+    });
+    s.flags.gen2 = true;
   }
 
   /* ---------- 基础存取 ---------- */
@@ -333,6 +369,7 @@ export class Game {
       const d = pool.splice(Math.floor(Math.random() * pool.length), 1)[0];
       d.state = 'injured';
       d.injDays = ri(10, 40);
+      this.note(d, `负伤，卧榻${d.injDays}日。`);
       d.loyalty = clamp(d.loyalty - 3, 0, 100);
     }
   }
@@ -353,7 +390,19 @@ export class Game {
     this.save.disciples.push(d);
     this.save.stats.recruited++;
     this._touchDisc();
+    /* 进门就有人认得他：同乡、同批、同门，先结下几条 */
+    this._seedBonds(d);
+    this.note(d, `入山门，为${d.type === 'servant' ? '杂役' : '记名弟子'}。`);
     return d;
+  }
+
+  /* 列传：每个人留一句话的余地。
+   * 只留最近十条 —— 一千人的履历全存下来，存档会变成一本没人读的族谱。 */
+  note(d, text) {
+    if (!d) return;
+    if (!Array.isArray(d.history)) d.history = [];
+    d.history.push({ day: this.save.day, t: text });
+    if (d.history.length > 8) d.history.splice(0, d.history.length - 8);
   }
 
   addDisciple(kind = 'servant', opts) {
@@ -361,14 +410,14 @@ export class Game {
   }
 
   /* 一次开山：先抽根骨，再按资质分流 —— 资质是主判据，比例只做两端夹逼。
-   * 人数硬边界 100~200，声望只决定落在区间的哪一段。
-   * 入门费默认不收；政策开了才按人计，付不起就按付得起的人数开。 */
+   * 自动开山的人数区间（60~100）由调用方按 RECRUIT.batch.min/max 决定；
+   * 祖师亲收则只受 RECRUIT.manual.max 约束 —— 两件事不该共用一套上下限。 */
   recruitBatch({ count = 120, surname = '', generation = '', log = true } = {}) {
     const s = this.save;
     const cfg = RECRUIT.batch;
     const out = { ok: true, total: 0, formal: 0, servant: 0, cost: {}, asked: 0, trimmed: 0 };
 
-    const ask = clamp(Math.round(count), cfg.min, cfg.max);
+    const ask = clamp(Math.round(count), 1, RECRUIT.manual.max);
     out.asked = ask;
 
     const feeOn = s.settings.recruitFee === true;
@@ -484,7 +533,13 @@ export class Game {
     const slow = this.save.flags.slowUntil && this.save.day < this.save.flags.slowUntil ? 0.5 : 1;
     const sm = this.stanceMul();
     const lawMul = this.law('morning') ? 1.04 : 1;
-    return base * this.rootOf(d).mul * this.physOf(d).mul * techMul * this.envMul() * dq * slow * sm.gain * lawMul * (0.9 + REALMS[d.realm - 1].i * 0.02) * this.heirBonus();
+    const amb = this.ambOf(d);
+    return base * this.rootOf(d).mul * this.physOf(d).mul * techMul * this.envMul() * dq * slow * sm.gain * lawMul
+      * (0.9 + REALMS[d.realm - 1].i * 0.02) * this.heirBonus()
+      * (amb ? amb.gain : 1)                        // 志向自带的快慢
+      * (1 + (d.loveBonus || 0))                    // 道侣同修
+      * this._ambStats()._jiaoMul                   // 教习带弟子
+      * (1 + (this.save.flags.gainBonus || 0));     // 一次性机缘的永久加成
   }
 
   /* ---------- 战力 ---------- */
@@ -492,7 +547,10 @@ export class Game {
     const r = this.realmInfo(d);
     const t = this.techOf(d);
     const stepBonus = 1 + (d.step || 0) * 0.05;
-    return Math.round(r.atk * this.rootOf(d).mul * this.physOf(d).mul * (t ? 1 + t.atk : 1) * stepBonus * (1 - d.demon / 400) * (d.type === 'staff' ? 1.1 : 1) * (d.guard && d.step === 9 ? 1.15 : 1));
+    const amb = this.ambOf(d);
+    return Math.round(r.atk * this.rootOf(d).mul * this.physOf(d).mul * (t ? 1 + t.atk : 1) * stepBonus
+      * (1 - d.demon / 400) * (d.type === 'staff' ? 1.1 : 1) * (d.guard && d.step === 9 ? 1.15 : 1)
+      * (amb && amb.power ? amb.power : 1));
   }
   teamPower(ids) {
     const list = ids ? ids.map((i) => this.byId(i)).filter(Boolean) : this.formal();
@@ -561,6 +619,7 @@ export class Game {
       d.age += span / 365;
       if (d.age >= d.life) {
         d.dead = true;
+        this.note(d, '寿元耗尽，坐化。');
         this.msg(`${d.name} 寿元耗尽，坐化于静室。`, 'bad');
         continue;
       }
@@ -615,8 +674,20 @@ export class Game {
     /* 剧情 */
     this._checkStory();
 
-    /* 随机事件（每 40 日一次判定） */
-    if (day % 40 === 0) this._randomEvent();
+    /* 引导判定与异动到期处置 */
+    this._tickGuide();
+    this._evtExpire();
+
+    /* 随机异动：不按固定周期，改为"到点才抽下一次"，间隔 90~120 日。
+       旧写法 day % 40 === 0 是死周期，玩家能掐表等事件。 */
+    /* 讲述者：富、人多、名盛则事密；心气低则先给喘息。间隔跟着压力走，不是死周期。 */
+    const pressure = this.storyteller().p;
+    const gapMul = 1.25 - pressure * 0.6;
+    if (!s.flags.nextEvent) s.flags.nextEvent = day + ri(EVENT.gapMin * gapMul, EVENT.gapMax * gapMul);
+    if (day >= s.flags.nextEvent) {
+      s.flags.nextEvent = day + ri(EVENT.gapMin * gapMul, EVENT.gapMax * gapMul);
+      this._randomEvent();
+    }
 
     /* 山门大开：每两年一次。人数先随机，再按声望把分布往区间上端推，
        硬边界仍是 100~200 —— 名声大了来的人多，但不会多到离谱 */
@@ -636,8 +707,16 @@ export class Game {
       this._autoGovern();
     }
 
+    /* 宗内选拔：每季一轮，阁中自办。祖师可在"自决范围"里收回这项 */
+    if (day % EXAM.interval === 0 && (s.policy.areas || {}).exam !== false) this.autoExam();
+
     /* 弟子阁轮值：阁老不终身占席 */
     if (day % ELDER.rotateDays === 0) this.rotateElder();
+
+    /* V1.8 宗内人情：关系十日走一步；成就三十日复核；年例按时开 */
+    if (day % 10 === 0) this._tickBonds();
+    if (day % 30 === 0) this._tickAchieve();
+    this._yearlyTick();
 
     /* 榜单同步由外部节流调用 */
   }
@@ -824,54 +903,87 @@ export class Game {
     }
   }
 
-  _economy(days) {
-    if (!this.modOpen('prod')) return;
+  /* ---------- 日常收支账本 ----------
+   * 唯一的一份公式：引擎按它结算，界面按它显示。
+   * 以前 _economy 与资源面板各写一套，改了一处另一处不动，
+   * 界面上的「+5.12/日」能和实际结算对不上 —— 玩家说不清哪里不对,只会觉得数字在骗人。
+   */
+  econLedger() {
     const s = this.save;
-    const sv = this.servants().length;
-    const st = this.staff().length;
-    const fm = this.formal().length;
-    const f = s.fac;
+    const servants = this.servants();
+    const staff = this.staff();
+    const formals = this.formal();
+    const sv = servants.length;
+    const st = staff.length;
+    const fm = formals.length;
+    const f = s.fac || {};
     const slow = s.flags.slowUntil && s.day < s.flags.slowUntil ? 0.5 : 1;
     const gong = 1 + (f.gongfang || 0) * 0.3;
     const tian = 1 + (f.lingtian || 0) * 0.28;
+    const prodMul = this.stanceMul().prod * (this.law('curfew') ? 0.97 : 1) * (this.law('bounty') ? 0.98 : 1);
 
     /* 产出：全部由杂役与转职人员承担，正式弟子不事生产 */
     const gross = {
-      lingzhi: sv * 0.6 * tian * slow,
-      liangshi: sv * 0.5 * tian * slow,
+      lingzhi: sv * ECON.yieldServantHerb * tian * slow,
+      liangshi: sv * ECON.yieldServantGrain * tian * slow,
       lingyao: sv * 0.2 * tian * slow,
       danyao: sv * 0.11 * gong * slow,
-      lingshi: 2 + sv * 0.34 * gong * slow + fm * 0.06 + st * 0.12,
+      lingshi: ECON.baseLingshi + sv * 0.34 * gong * slow + fm * 0.13 + st * 0.12,
       qicai: sv * 0.07 * gong * slow + st * 0.02,
       fulu: sv * 0.05 * gong * slow,
       zhenfa: sv * 0.035 * gong * slow,
       yaoshou: sv * 0.012 * slow,
       kuangshi: sv * 0.2 * slow,
     };
-
-    /* 消耗：维持运转 + 高阶弟子修炼供养 + 宗务用度，整体略低于产出 */
-    const realmSum = this.formal().reduce((a, d) => a + d.realm, 0)
-      + this.staff().reduce((a, d) => a + (d.prevStep || 4) * 2, 0);
-    const renownRate = Math.min(0.12, this.renown / 40000);
-    /* V1.4：施政策略与法度影响产出（宽纵略低、严苛略高） */
-    const prodMul = this.stanceMul().prod * (this.law('curfew') ? 0.97 : 1) * (this.law('bounty') ? 0.98 : 1);
     for (const k of Object.keys(gross)) gross[k] *= prodMul;
+    /* 志向产出：丹师管丹、器师管料、符师管符、阵师管阵。人越多，这一项越厚。 */
+    for (const k of ['danyao', 'qicai', 'fulu', 'zhenfa']) gross[k] *= this.ambitionMul(k);
+    /* 商盟股份与接通的灵脉：两笔长期收益，让中期有复利可看 */
+    gross.lingshi += (s.flags.shopShare || 0) * 0.25;
+    gross.lingzhi *= 1 + (s.flags.veinPlus || 0) * 0.1;
+
+    const realmSum = formals.reduce((a, d) => a + d.realm, 0)
+      + staff.reduce((a, d) => a + (d.prevStep || 4) * 2, 0);
+    const renownRate = Math.min(0.12, this.renown / 40000);
+
+    /* 持续支出：月钱、阵法维护、亲传俸禄。
+       它们的意义不是「扣钱」，是让第 5 年也有必须养的东西。 */
+    let wage = 0;
+    for (const d of formals) wage += ECON.wage + (d.step || 1) * ECON.wagePerStep;
+    let maint = 0;
+    for (const [k, v] of Object.entries(ECON.upkeepPerLv)) maint += (f[k] || 0) * v;
+    const stipend = this.heirStipendPerDay();
+
     const use = {
       lingzhi: gross.lingzhi * 0.8,
-      liangshi: Math.max(gross.liangshi * 0.86, s.disciples.length * 0.16),
+      liangshi: Math.max(gross.liangshi * 0.86, s.disciples.length * ECON.grainPerHead),
       lingyao: gross.lingyao * 0.75,
       danyao: Math.max(gross.danyao * 0.8, fm * 0.03),
-      lingshi: gross.lingshi * (0.8 + renownRate) + realmSum * 0.004 + this.heirStipendPerDay(),
+      lingshi: gross.lingshi * (0.66 + renownRate) + realmSum * 0.004 + wage + maint + stipend,
       qicai: gross.qicai * 0.72,
       fulu: gross.fulu * 0.72,
       zhenfa: gross.zhenfa * 0.72,
       yaoshou: 0,
       kuangshi: gross.kuangshi * 0.82,
     };
+    const net = {};
+    for (const k of Object.keys(gross)) net[k] = gross[k] - (use[k] || 0);
 
-    for (const k of Object.keys(gross)) {
-      const net = (gross[k] - (use[k] || 0)) * days;
-      s.res[k] = Math.max(0, +((s.res[k] || 0) + net).toFixed(2));
+    return {
+      gross, use, net, prodMul, sv, st, fm,
+      wage, maint, stipend, realmSum,
+      /* 断粮倒计时：按当前净粮速率，还要几天见底 */
+      grainDays: net.liangshi >= 0 ? Infinity : Math.floor((s.res.liangshi || 0) / -net.liangshi),
+    };
+  }
+
+  _economy(days) {
+    if (!this.modOpen('prod')) return;
+    const s = this.save;
+    const L = this.econLedger();
+    for (const k of Object.keys(L.net)) {
+      const delta = L.net[k] * days;
+      s.res[k] = Math.max(0, +((s.res[k] || 0) + delta).toFixed(2));
     }
 
     /* 纳贡 */
@@ -899,6 +1011,7 @@ export class Game {
       return;
     }
     s.flags.famineDay = s.flags.famineDay || s.day;
+    s.flags.famineHappened = true;
     const held = s.day - s.flags.famineDay;
     let lvl = s.flags.famine || 1;
     /* 一级：先削供给，别急着赶人 */
@@ -1002,15 +1115,77 @@ export class Game {
     if (!this.modOpen('story')) return;
     const s = this.save;
     const stage = s.sect.stage;
+    const T = this.storyteller();
     const pool = RANDOM_EVENTS.filter((e) => !e.minStage || stage >= e.minStage);
     const tone = s.sect.fortune >= 0 ? 1 : -1;
-    const list = pool.map((e) => ({ ...e, w: e.weight * (e.tone === tone ? 1.6 : 0.7) }));
+    /* 按标签加权：你富就打劫你，你人多就生疫病，你名盛就有人来投，
+       心气低的时候少给内乱 —— 落井下石最伤体验。 */
+    const list = pool.map((e) => {
+      let w = e.weight * (e.tone === tone ? 1.5 : 0.75);
+      for (const tag of e.tags || []) {
+        if (tag === 'wealth') w *= 0.7 + T.p * 1.7;
+        else if (tag === 'pop') w *= 0.7 + clamp(T.pop / 600, 0, 1) * 1.5;
+        else if (tag === 'fame') w *= 0.7 + clamp(T.fame / 2000, 0, 1) * 1.5;
+        else if (tag === 'mood') w *= 1.7 - clamp(T.mood / 100, 0, 1) * 0.9;
+        else if (tag === 'war') w *= 0.8 + T.p * 1.1;
+      }
+      return { ...e, w };
+    });
     const ev = weighted(list);
     if (!ev) return;
-    s.story.pendingEvt = { key: ev.key };
+    s.story.pendingEvt = { key: ev.key, day: s.day };
     this.pendingEvent = ev;
+    /* 只进待处理，不弹窗：玩家正在做的事不该被一个随机事件打断 */
     this.msg(`异动：${ev.name}`, 'story');
-    this.hooks.onStory && this.hooks.onStory('__event__');
+  }
+
+  /* ---------- 三步引导 ----------
+   * 不写教程弹窗：三件最要紧的事挂在待处理里，做完一件少一件。
+   * 判据是"做到了"，不是"点了某处"。
+   */
+  guideSteps() {
+    const s = this.save;
+    s.guide = s.guide || { done: {} };
+    if (!s.guide.base) s.guide.base = Object.assign({}, s.fac || {});
+    const d = s.guide.done;
+    return [
+      { key: 'grain', name: '看清粮仓', panel: 'workshop', done: !!d.grain,
+        desc: '顶栏「粮」后面那个数是每日净收支：绿的是盈，红的是亏，亏到见底就先削供给、再走人。' },
+      { key: 'build', name: '第一次营建', panel: 'workshop', done: !!d.build,
+        desc: '灵田与工坊决定产出。材料当场入库，工程按工期走，落成后产线立刻变宽。' },
+      { key: 'exam', name: '第一次选拔', panel: 'disciples', done: !!d.exam,
+        desc: '第三步弟子每九十日由阁中开考一轮，落选留级再考，三次落选转任执事。' },
+    ];
+  }
+
+  _tickGuide() {
+    const s = this.save;
+    this.guideSteps();
+    const d = s.guide.done;
+    if (!d.grain && s.day >= 45) d.grain = true;
+    if (!d.build) {
+      for (const k of Object.keys(s.guide.base)) {
+        if ((s.fac[k] || 0) > (s.guide.base[k] || 0)) { d.build = true; break; }
+      }
+    }
+  }
+
+  /* 异动久候未决：阁中按旧例处置。
+   * 一条事件挂五年不动，玩家学到的不是"这是决策"，而是"红点可以不管"。 */
+  _evtExpire() {
+    const s = this.save;
+    const pe = s.story && s.story.pendingEvt;
+    if (!pe) return;
+    if (s.day - (pe.day == null ? s.day : pe.day) < EVENT.expireDays) return;
+    if (!this.pendingEvent) this.pendingEvent = RANDOM_EVENTS.find((e) => e.key === pe.key) || null;
+    if (!this.pendingEvent) { s.story.pendingEvt = null; return; }
+    const ev = this.pendingEvent;
+    const opt = ev.options[0];
+    this.applyEffect(opt.effect || {});
+    this.chronicle('auto', '破天阁·旧例', ev.name, `久候未决，阁中按旧例「${opt.label}」处置。`);
+    this.msg(`${ev.name}：久候未决，阁中按旧例处置`, 'story');
+    this.pendingEvent = null;
+    s.story.pendingEvt = null;
   }
 
   /* ---------- 突破 ---------- */
@@ -1030,7 +1205,83 @@ export class Game {
   _autoBreak(d) {
     if (d.step >= 9) return;
     if (d.step <= 2) { this._promote(d); return; }
-    // 第三步起需祖师安排考核：批次选拔或逐个突破，不自动进行
+    /* 三晋四只能走宗内选拔：见 autoExam()。逐个放行会让这道门形同虚设 */
+    if (d.step === 3) return;
+    /* 八晋九只能由祖师册封 */
+    if (d.step >= 8) return;
+    /* 四至七步：阁中按例安排突破，耗丹药。
+       旧版这里什么也不做，于是除第 1~3 步外全宗停在原地 ——
+       界面说"阁中已排期"，引擎里没有人办。 */
+    if ((this.save.res.danyao || 0) < 1) return;
+    this.addRes({ danyao: -1 });
+    if (Math.random() < this.breakChance(d)) {
+      this._promote(d);
+    } else {
+      d.prog = Math.max(0, d.prog * 0.7);
+      d.demon = clamp(d.demon + 4, 0, 100);
+      d.state = 'cultivate';
+    }
+  }
+
+  /* 三次落选的老弟子不再"永久失去资格"，转任执事。
+     人还在宗门里，只是不走弟子这条路 —— 这是处置，不是淘汰。 */
+  _retireToStaff(d) {
+    d.type = 'staff';
+    d.prevStep = d.step;
+    d.staffInst = 'dizige';
+    d.state = 'idle';
+    d.tries3 = 0;
+    d.passed4 = false;
+    this.note(d, '三试不第，转任弟子阁执事。');
+  }
+
+  /* ---------- 宗内选拔 ----------
+   * 每 EXAM.interval 日由阁中自动开一轮。
+   * 报备只写这一轮的真实结果 —— 界面上的数字必须与结算一致。
+   */
+  autoExam() {
+    const s = this.save;
+    const pool = this.formal().filter((d) => d.step === 3 && d.state === 'bottleneck');
+    if (!pool.length) return null;
+    pool.sort((a, b) => this.examScore(b) - this.examScore(a));
+    const afford = Math.min(pool.length, Math.floor((s.res.danyao || 0) / EXAM.danyaoPerHead));
+    if (afford <= 0) {
+      this.chronicle('auto', AREA_BY_KEY.exam.log, '宗内选拔', `丹药不足（需 ${EXAM.danyaoPerHead} 枚/人），本轮停考。`);
+      return { ok: false, msg: '丹药不足，选拔停考' };
+    }
+    this.addRes({ danyao: -(afford * EXAM.danyaoPerHead) });
+    const list = pool.slice(0, afford);
+    const passCount = Math.max(1, Math.floor(list.length * EXAM.passRate));
+    let pass = 0; let fail = 0; let retire = 0;
+    list.forEach((d, i) => {
+      if (i < passCount && Math.random() < EXAM.luck) {
+        d.passed4 = true;
+        this._promote(d);
+        pass++;
+        return;
+      }
+      d.tries3 = (d.tries3 || 0) + 1;
+      if (d.tries3 >= EXAM.maxTries) {
+        this._retireToStaff(d);
+        retire++;
+      } else {
+        d.prog = Math.max(0, d.prog * 0.6);
+        d.state = 'cultivate';
+        fail++;
+      }
+    });
+    (s.guide = s.guide || { done: {} }).done.exam = true;
+    const tail = retire ? `，${retire} 人三次落选转任执事` : '';
+    this.chronicle('auto', AREA_BY_KEY.exam.log, '宗内选拔',
+      `应考 ${list.length} 人，${pass} 人晋第四步，${fail} 人留级${tail}。`);
+    return { ok: true, msg: `晋 ${pass} 人，留级 ${fail} 人${tail}`, pass, fail, retire };
+  }
+
+  /* 下一次开考的日期（界面用来给"还有几日"） */
+  nextExamDay() {
+    const day = this.save.day;
+    const gap = EXAM.interval;
+    return Math.floor(day / gap) * gap + gap;
   }
 
   _promote(d, force = false) {
@@ -1042,9 +1293,11 @@ export class Game {
     d.realm = clamp(Math.max(d.realm + 1, next.realmFrom), 1, REALM_MAX);
     d.prog = 0;
     d.state = 'cultivate';
+    this.note(d, `晋升第${d.step}步·${this.stepInfo(d.step).title}。`);
     d.demon = clamp(d.demon + 3 + d.realm * 0.4, 0, 100);
     d.life = Math.max(d.life, baseLife(d) + d.realm * 4);
     s.stats.broke++;
+    s.stats.promoted = (s.stats.promoted || 0) + 1;
     s.stats.peakStep = Math.max(s.stats.peakStep, d.step);
     if (d.step > this.maxStep()) s.flags.peak = d.step;
     this.msg(`${d.name} 晋升至第${d.step}步·${this.stepInfo(d.step).title}。`, 'good');
@@ -1074,7 +1327,7 @@ export class Game {
 
   /* 宗内选拔（三晋四，批次竞争，最多四成通过） */
   batchExam() {
-    const pool = this.formal().filter((d) => d.step === 3 && d.state === 'bottleneck' && d.tries3 < 3);
+    const pool = this.formal().filter((d) => d.step === 3 && d.state === 'bottleneck');
     if (pool.length === 0) return { ok: false, msg: '当前没有可参加选拔的第三步弟子' };
     pool.sort((a, b) => this.examScore(b) - this.examScore(a));
     const passCount = Math.max(1, Math.floor(pool.length * 0.4));
@@ -1086,10 +1339,9 @@ export class Game {
         passed.push(d);
         this._promote(d);
       } else {
-        d.tries3++;
-        d.prog = Math.max(0, d.prog * 0.6);
-        d.state = 'cultivate';
-        failed.push(d);
+        d.tries3 = (d.tries3 || 0) + 1;
+        if (d.tries3 >= EXAM.maxTries) { this._retireToStaff(d); failed.push(d); }
+        else { d.prog = Math.max(0, d.prog * 0.6); d.state = 'cultivate'; failed.push(d); }
       }
     });
     this.msg(`选拔结束：${passed.length} 人升第四步，${failed.length} 人留级。`, passed.length ? 'good' : 'bad');
@@ -1359,6 +1611,7 @@ export class Game {
     d.life = Math.max(d.life, baseLife(d));
     d.loyalty = clamp(d.loyalty + 12, 0, 100);
     if (!d.daohao) d.daohao = genDaohao();
+    this.note(d, `蒙祖师亲册，列第九步亲传，道号「${d.daohao}」。`);
     this._touchDisc();
     this.save.stats.peakStep = Math.max(this.save.stats.peakStep || 1, 9);
     this.addRenown(40);
@@ -1425,7 +1678,8 @@ export class Game {
       if (!d) continue;
       best = Math.max(best, this.elderTierEff(this.elderTier(d)));
     }
-    return best;
+    /* 掌事多，案牍就顺 */
+    return Math.min(1.4, best * this._ambStats()._zhangMul);
   }
 
   /* 弟子阁轮值：阁老不终身占席。每 120 日换一席；
@@ -1612,7 +1866,14 @@ export class Game {
     const ev = this.pendingEvent;
     if (!ev) return;
     const opt = ev.options[idx];
-    this.applyEffect(opt.effect || {});
+    /* 二选一，不是叠加：effect 写不清的处置才用 apply（改某人修为、落标记）。
+       两者同时写会把同一笔账结两次 —— 这类错不该靠人记得来避免。 */
+    if (typeof opt.apply === 'function') opt.apply(this);
+    else this.applyEffect(opt.effect || {});
+    /* 击退类事件记一笔：成就与番外都要用 */
+    if (['raid', 'beast_king', 'demon_tide', 'bandit', 'rival_school'].includes(ev.key) && idx === 0) {
+      this.save.stats.beasts = (this.save.stats.beasts || 0) + 1;
+    }
     this.save.story.log.unshift({ id: ev.key, kind: 'event', title: ev.name, label: opt.label, result: opt.result, day: this.save.day, by: '祖师' });
     this._log('story', 'event', { save: this.save.sect.name, event: ev.key, opt: opt.label, day: this.save.day });
     this.msg(`${ev.name}：${opt.label}`, 'story');
@@ -1630,6 +1891,8 @@ export class Game {
     if (e.loyaltyAll) this.loyaltyAll(e.loyaltyAll);
     if (e.addDisciple) this.addDisciple(e.addDisciple);
     if (e.relation) for (const [k, v] of Object.entries(e.relation)) this.addRelation(k, v);
+    if (e.demonAll) for (const d of this.save.disciples) d.demon = clamp(d.demon + e.demonAll, 0, 100);
+    if (e.flag) Object.assign(this.save.flags, e.flag);
   }
 
   /* 供剧情调用的动作 */
@@ -1831,9 +2094,289 @@ export class Game {
   pendingCount() {
     return this.save.story.pending.length + (this.pendingEvent ? 1 : 0) + this.save.missions.length * 0;
   }
+
+  /* =========================================================
+   * V1.8 宗内人情
+   * =========================================================
+   * 弟子不是并列的行。同乡、同批、同门、师徒、道侣、仇敌 ——
+   * 六种关系各有来处，也各有后果：道侣同修更快，仇敌互相养心魔。
+   *
+   * 一千人时边上万条，逐条算会卡。所以每人最多留四条，
+   * 每十日扫一遍 —— 关系的意义是"多年后还在"，不是"每帧都跳"。
+   */
+  ambOf(d) { return AMB_BY_KEY[d.ambition] || AMB_BY_KEY.jian; }
+
+  _ambStats() {
+    const s = this.save;
+    if (this._ambDay === s.day && this._ambN && this._ambVer === s.disciples.length) return this._ambN;
+    const n = {};
+    let jiao = 0, zhang = 0;
+    for (const d of s.disciples) {
+      if (d.type === 'servant') continue;
+      const a = AMB_BY_KEY[d.ambition];
+      if (!a) continue;
+      n[a.key] = (n[a.key] || 0) + 1;
+      if (a.key === 'jiao') jiao++;
+      if (a.key === 'zhang') zhang++;
+      if (a.res) n['_' + a.res] = (n['_' + a.res] || 0) + a.prod;
+    }
+    n._jiaoMul = 1 + Math.min(0.15, jiao * 0.008);
+    n._zhangMul = 1 + Math.min(0.30, zhang * 0.015);
+    this._ambDay = s.day;
+    this._ambVer = s.disciples.length;
+    this._ambN = n;
+    return n;
+  }
+
+  ambitionMul(resKey) {
+    const n = this._ambStats();
+    return 1 + Math.min(0.8, n['_' + resKey] || 0);
+  }
+
+  ambitionMasters() {
+    const ok = {};
+    for (const d of this.save.disciples) {
+      if (d.type === 'servant') continue;
+      if ((d.step || 0) >= 7 && AMB_BY_KEY[d.ambition]) ok[d.ambition] = true;
+    }
+    return Object.keys(ok).length;
+  }
+
+  _seedBonds(d) {
+    const s = this.save;
+    const all = s.disciples;
+    if (!d || all.length < 2) return;
+    const n = Math.min(4, 1 + ri(0, 2));
+    for (let i = 0; i < n; i++) {
+      if (all.length < 2) return;
+      const o = all[ri(0, all.length - 1)];
+      if (!o || o.id === d.id || d.rel[o.id]) continue;
+      /* 关系来处：同姓是老乡，同功法是同门，其余算同期 */
+      let k = 'tongpi';
+      if (o.name && d.name && o.name[0] === d.name[0]) k = 'tongxiang';
+      else if (o.tech && o.tech === d.tech && d.type !== 'servant') k = 'tongmen';
+      const v = Math.round(rnd(18, 52) * (k === 'tongxiang' ? 1.25 : 1));
+      this._bondSet(d, o, k, v);
+    }
+  }
+
+  _bondSet(a, b, k, v) {
+    if (!a.rel) a.rel = {};
+    if (!b.rel) b.rel = {};
+    a.rel[b.id] = { v, k, day: this.save.day };
+    b.rel[a.id] = { v, k, day: this.save.day };
+  }
+
+  bondCount(kind) {
+    let n = 0;
+    for (const d of this.save.disciples) {
+      for (const id of Object.keys(d.rel || {})) {
+        if (+id < d.id) continue;            // 双向边只数一次
+        if (!kind || d.rel[id].k === kind) n++;
+      }
+    }
+    return n;
+  }
+
+  bondsOf(d, kind) {
+    const out = [];
+    for (const id of Object.keys(d.rel || {})) {
+      const b = d.rel[id];
+      if (kind && b.k !== kind) continue;
+      const o = this.byId(+id);
+      if (o) out.push({ d: o, v: b.v, k: b.k });
+    }
+    return out.sort((a, b) => b.v - a.v);
+  }
+
+  _tickBonds() {
+    const s = this.save;
+    const all = s.disciples;
+    if (all.length < 2) return;
+    for (const d of all) { d.loveBonus = 0; d.rivalMal = 0; }
+    /* 结契上限：全宗 2%。多了就不叫结契了，叫配对 */
+    const loverCap = Math.floor(all.length * 0.02);
+    let loverN = this.bondCount('daolv');
+    let newLover = 0, newRival = 0;
+    const changed = [];
+    for (const d of all) {
+      for (const id of Object.keys(d.rel || {})) {
+        if (+id < d.id) continue;
+        const o = this.byId(+id);
+        if (!o) { delete d.rel[id]; continue; }
+        const b = d.rel[id];
+        const kd = BOND_KINDS[b.k] || BOND_KINDS.tongpi;
+        /* 关系向各自基线回归：同乡本就亲，同批本就淡，仇敌本就远。
+           没有这一步，所有边都会一路涨到 100，最后人人都成道侣。 */
+        const base = b.k === 'choudi' ? -72 : b.k === 'daolv' ? 88
+          : b.k === 'tongxiang' ? 58 : b.k === 'tongmen' ? 52 : 44;
+        let v = b.v + (base - b.v) * 0.012 + rnd(-1.4, 1.4);
+        /* 偶发的大事：一起扛过一次兽潮，或为一炉丹药翻了脸。
+           靠漂移永远走不到结契，关系需要"事件"才变得起来。 */
+        if (Math.random() < 0.0012) {
+          const up = Math.random() < 0.62;
+          v += (up ? rnd(25, 45) : -rnd(25, 45));
+          /* 反目不是慢慢冷下来的，是一件事之后突然翻脸 */
+          if (!up && b.k !== 'choudi' && Math.random() < 0.03) v = -72;
+        }
+        /* 差距太大的两个人，处着处着就淡了 */
+        v -= Math.abs((d.step || 0) - (o.step || 0)) * 0.10;
+        v = clamp(v, -100, 100);
+        const k0 = b.k;
+        let k = k0;
+        if (v >= 80 && loverN < loverCap && d.type !== 'servant' && o.type !== 'servant'
+          && (k === 'tongmen' || k === 'tongxiang' || k === 'tongpi')) { k = 'daolv'; loverN++; }
+        if (v <= -55 && k !== 'choudi') k = 'choudi';
+        if (k === 'daolv' && v < 62) k = 'tongmen';
+        if (k === 'choudi' && v > -36) k = 'tongpi';
+        b.v = v; b.k = k; b.day = s.day;
+        o.rel[d.id] = { v, k, day: s.day };
+        if (k === 'daolv') {
+          d.loveBonus = Math.min(0.18, (d.loveBonus || 0) + 0.06);
+          o.loveBonus = Math.min(0.18, (o.loveBonus || 0) + 0.06);
+        }
+        if (k === 'choudi') {
+          d.rivalMal = Math.min(0.5, (d.rivalMal || 0) + 0.2);
+          o.rivalMal = Math.min(0.5, (o.rivalMal || 0) + 0.2);
+        }
+        if (k !== k0) {
+          if (k === 'daolv') newLover++;
+          else if (k === 'choudi') newRival++;
+          else changed.push(`${d.name}与${o.name}`);
+        }
+      }
+      /* 仇敌养心魔：这比数字更早被人看见 */
+      if (d.rivalMal) d.demon = clamp(d.demon + d.rivalMal, 0, 100);
+    }
+    if (newLover) {
+      this.chronicle('auto', '宗内·人情', `结契 ${newLover} 对`,
+        `${newLover} 对弟子结为道侣。祖师殿外的红挂了三天。`);
+      this.msg(`${newLover} 对弟子结为道侣`, 'good');
+    }
+    if (newRival) {
+      this.chronicle('auto', '宗内·人情', `生隙 ${newRival} 对`,
+        `${newRival} 对弟子反目。阁中已把他们分开编队。`);
+    }
+    if (changed.length) {
+      this.chronicle('auto', '宗内·人情', '疏远',
+        `${changed.slice(0, 3).join('、')}${changed.length > 3 ? ' 等' : ''}往来自此淡了。`);
+    }
+  }
+
+  /* =========================================================
+   * V1.8 成就
+   * =========================================================
+   * 隐藏轨道：不挂在任务里，不催，达成即入簿。
+   * 三十日复核一次；条件用 try 包住 —— 一条写错的 cond 不该拖垮整局。
+   */
+  maxRealm() {
+    let m = 0;
+    for (const d of this.save.disciples) m = Math.max(m, d.realm || 1);
+    return m;
+  }
+
+  allSeatsFilled() {
+    for (const inst of INSTITUTIONS) {
+      const seats = inst.key === 'dizige' ? this._ensureSeats() : this.save.posts[inst.key];
+      if (!seats || !seats.length || seats.some((x) => !x)) return false;
+    }
+    return true;
+  }
+
+  hasAch(key) { return (this.save.ach || []).includes(key); }
+
+  _tickAchieve() {
+    const s = this.save;
+    s.ach = s.ach || [];
+    const got = new Set(s.ach);
+    for (const a of ACHIEVEMENTS) {
+      if (got.has(a.key)) continue;
+      let ok = false;
+      try { ok = !!a.cond(this); } catch (e) { ok = false; }
+      if (!ok) continue;
+      s.ach.push(a.key);
+      got.add(a.key);
+      this.addRenown(5);
+      this.chronicle('ach', '宗门·成就', a.name, a.desc);
+      this.msg(`成就：${a.name}`, 'good');
+    }
+  }
+
+  /* =========================================================
+   * V1.8 年例：论道大会 / 拍卖会
+   * =========================================================
+   * 它们的用处不是给资源，是给时间一个刻度 ——
+   * 一年里得有个能等的东西，否则日子只是数字在涨。
+   */
+  _yearlyTick() {
+    const s = this.save;
+    if (!s.yearly) s.yearly = { assemblyLast: 0, auctionLast: 0, auctionDay: 0, bestRank: null };
+    if (s.day > 0 && s.day % YEARLY.assembly.interval === 0) this.holdAssembly();
+    if (s.day > 0 && s.day % YEARLY.auction.interval === 0) {
+      s.yearly.auctionDay = s.day;
+      s.yearly.auctionLast = s.day;
+      this.msg('商盟在落雁城开槌，帖子已送到案上。', 'story');
+    }
+  }
+
+  holdAssembly() {
+    const s = this.save;
+    const formals = this.formal().filter((d) => d.state !== 'injured' && d.step >= 3);
+    if (!formals.length) return;
+    formals.sort((a, b) => (b.step - a.step) || (this.power(b) - this.power(a)));
+    const team = formals.slice(0, 5);
+    const p = team.reduce((x, d) => x + this.power(d), 0);
+    /* 对手只看年代，不看你的声望 —— 把声望算进来，
+       等于名声越大对手越强，永远打平，大会就成了一道公式。
+       现在是一道尺：弱时列末座，强时争首座。 */
+    /* 对手是一条饱和曲线：早年天枢高高在上，往后慢慢被你追上。
+       线性增长会变成"你也长、它也长"，永远打平，永远首座。 */
+    const bar = 3000 + 1200 * Math.log(1 + s.day / 360);
+    const ratio = clamp(p / bar, 0, 1);
+    const rank = YEARLY.assembly.rank;
+    const tier = rank.find((r) => ratio >= r.min) || rank[rank.length - 1];
+    this.addRenown(tier.renown);
+    this.addFortune(tier.fortune);
+    s.yearly.assemblyLast = s.day;
+    s.yearly.bestRank = tier.name;
+    s.yearly.lastRatio = +ratio.toFixed(2);
+    const names = team.slice(0, 3).map((d) => d.name).join('、');
+    this.chronicle('auto', '宗门·论道', tier.name,
+      `第 ${Math.floor(s.day / YEARLY.assembly.interval) + 1} 届论道大会，${names} 等 ${team.length} 人赴会，列${tier.name}。`
+      + `声望 ${tier.renown >= 0 ? '+' : ''}${tier.renown}。`);
+    this.msg(`论道大会：列${tier.name}（声望 ${tier.renown >= 0 ? '+' : ''}${tier.renown}）`, tier.renown >= 70 ? 'good' : 'info');
+  }
+
+  auctionLots() {
+    const base = YEARLY.auction.lots;
+    const px = 1 + (this.save.sect.renown || 0) / 6000;
+    return base.map((l) => ({ ...l, price: Math.round(l.price * px) }));
+  }
+
+  /* 讲述者：把"玩家现在有多强"换算成一个 0~1 的压力值。
+   * 它不是难度旋钮，是节奏旋钮 —— 富了就有人来抢，人多了就有人生病。 */
+  storyteller() {
+    const s = this.save;
+    const all = s.disciples;
+    let mood = 60;
+    if (all.length) {
+      let t = 0;
+      for (const d of all) t += (d.loyalty || 60);
+      mood = t / all.length;
+    }
+    const wealth = (s.res.lingshi || 0) + (s.res.qizhen || 0) * 400;
+    const pop = all.length;
+    const fame = s.sect.renown || 0;
+    let p = clamp(wealth / 12000, 0, 1) * 0.4
+      + clamp(pop / 800, 0, 1) * 0.35
+      + clamp(fame / 2500, 0, 1) * 0.25;
+    p *= clamp(1.15 - mood / 260, 0.55, 1.15);
+    return { p: clamp(p, 0, 1), wealth, pop, mood, fame };
+  }
 }
 
 /* ---------- 存档迁移 ---------- */
+
 export function migrate(raw) {
   const save = raw;
   if (!save.v) save.v = 1;
@@ -1864,8 +2407,17 @@ export function migrate(raw) {
   save.news = Array.isArray(save.news) ? save.news : [];
   save.orders = Array.isArray(save.orders) ? save.orders : [];
   if (typeof save.orderSeq !== 'number') save.orderSeq = 0;
+  /* V1.8 增量：成就簿、年例刻度、志向与关系。旧档按缺省补齐，不动既有数据。 */
+  save.ach = Array.isArray(save.ach) ? save.ach : [];
+  save.yearly = Object.assign({ assemblyLast: 0, auctionLast: 0, auctionDay: 0, bestRank: null }, save.yearly || {});
+  save.stats.promoted = save.stats.promoted || 0;
+  save.stats.beasts = save.stats.beasts || 0;
+  for (const d of save.disciples) {
+    if (!d.rel || typeof d.rel !== 'object') d.rel = {};
+    if (!d.ambition) d.ambition = weighted(AMBITIONS).key;
+  }
   save.v = VERSION;
   return save;
 }
 
-export { STORY_NODES, STORY_BY_ID, ENDINGS, LAYERS, REGIONS, MISSION_TEMPLATES, INSTITUTIONS, FACILITIES, RESOURCES, RES_BY_KEY, TECHNIQUES, SPIRIT_ROOTS, PHYSIQUES, REALMS, STEPS, RANDOM_EVENTS, OFFLINE_CAP_DAYS };
+export { STORY_NODES, STORY_BY_ID, ENDINGS, LAYERS, REGIONS, MISSION_TEMPLATES, INSTITUTIONS, FACILITIES, RESOURCES, RES_BY_KEY, TECHNIQUES, SPIRIT_ROOTS, PHYSIQUES, REALMS, STEPS, RANDOM_EVENTS, OFFLINE_CAP_DAYS, ACHIEVEMENTS, AMBITIONS, BOND_KINDS, YEARLY };

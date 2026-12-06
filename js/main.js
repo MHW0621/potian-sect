@@ -95,6 +95,63 @@ function bindAuth() {
   });
 
   document.getElementById('btnSignOut').addEventListener('click', doSignOut);
+
+  /* 邀请来源：分享参数原先完全没被读取，收到链接的人和直接打开首页的人看到的是同一屏。
+     这里至少让它有去处 —— 写进申请文本，管理方就知道人是从谁那儿来的。 */
+  const share = new URLSearchParams(location.search).get('sharecode') || '';
+  if (share) {
+    const note = document.getElementById('shareNote');
+    if (note) {
+      note.hidden = false;
+      note.textContent = `你来自邀请码 ${share} 的分享链接。申请时请带上它，管理方会知道该由谁接待你。`;
+    }
+  }
+
+  const applyBtn = document.getElementById('btnApply');
+  if (applyBtn) applyBtn.addEventListener('click', () => openApply(share));
+}
+
+/* ---------- 申请入宗 ----------
+ * 账号仍然只由管理方产生，这里只是把"我是谁、怎么联系、谁邀请的"整理成一段话，
+ * 让人不必猜该发什么给管理方。没有后端表，因此不假装提交成功。 */
+function openApply(share) {
+  UI.modal({
+    title: '申请入宗',
+    sub: '填两行，生成一段可直接发出的申请',
+    body: `<label class="field"><span>你的称呼</span><input id="apName" maxlength="16" placeholder="怎么称呼你"></label>
+      <label class="field"><span>联系方式</span><input id="apWay" maxlength="40" placeholder="微信 / QQ / 邮箱，任一即可"></label>
+      <label class="field"><span>想说的话（可空）</span><input id="apSay" maxlength="60" placeholder="例如：想玩经营类，能长期在线"></label>
+      <p class="hint">账号由宗门管理方开立。生成后复制这段话发给他，或直接点"复制"。</p>
+      <textarea id="apOut" class="apply-out" rows="5" readonly placeholder="生成后显示在这里"></textarea>`,
+    actions: [
+      {
+        label: '生成并复制',
+        cls: 'primary',
+        onClick: (close) => {
+          const name = (document.getElementById('apName').value || '').trim();
+          const way = (document.getElementById('apWay').value || '').trim();
+          const say = (document.getElementById('apSay').value || '').trim();
+          if (!name || !way) return toast('称呼与联系方式都要填');
+          const text = [
+            '【破天宗 · 入宗申请】',
+            `称呼：${name}`,
+            `联系方式：${way}`,
+            say ? `备注：${say}` : '',
+            share ? `邀请码：${share}` : '',
+          ].filter(Boolean).join('\n');
+          const out = document.getElementById('apOut');
+          out.value = text;
+          try {
+            out.select();
+            document.execCommand('copy');
+            if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
+            toast('已复制，发给管理方即可');
+          } catch (e) { toast('已生成，请手动复制'); }
+        },
+      },
+      { label: '关闭', cls: 'ghost', onClick: (c) => c() },
+    ],
+  });
 }
 
 /* ---------- 首次登录强制改密 ---------- */
@@ -234,8 +291,8 @@ function renderSlots() {
     } else {
       cards.push(`<div class="card slot-card is-empty">
         <div class="no">存档 ${i + 1}</div>
-        <p class="sub">空置 · 尚未开宗</p>
-        <button class="btn sm" data-slot="${i}" data-do="create">在此开宗</button>
+        <p class="sub">空置 · 无人接印</p>
+        <button class="btn sm" data-slot="${i}" data-do="create">在此接印</button>
       </div>`);
     }
   }
@@ -246,13 +303,13 @@ function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
 
 function createSlot(slot) {
   UI.modal({
-    title: '开宗立派',
-    sub: '落雁原 · 不祥之地 · 断脉之上',
+    title: '接掌山门',
+    sub: '落雁原 · 断脉之上 · 前任祖师坐化于此',
     body: `<label class="field"><span>宗门之名</span><input id="inSect" maxlength="8" placeholder="破天宗" value="破天宗"></label>
       <label class="field"><span>祖师之名</span><input id="inFounder" maxlength="8" placeholder="请输入道号"></label>
-      <p class="hint">宗门名将派生三处称谓：最高机构、外部城池、内部小世界。</p>`,
+      <p class="hint">你是第二任祖师。前任坐化于问天台，道印落在你手里；阁中按旧例点卯，两名第八步的老弟子守在山门，他们是前代的人。</p>`,
     actions: [
-      { label: '开宗', cls: 'primary', onClick: (close) => doCreate(slot, close) },
+      { label: '接印', cls: 'primary', onClick: (close) => doCreate(slot, close) },
       { label: '取消', cls: 'ghost', onClick: (c) => c() },
     ],
   });
